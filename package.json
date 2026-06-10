@@ -1,0 +1,37 @@
+{
+  "name": "linkverse-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "tsx test/runner.ts"
+  },
+  "dependencies": {
+    "domutils": "^3.1.0",
+    "htmlparser2": "^9.1.0",
+    "normalize-url": "^8.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tldts": "^6.1.0",
+    "y-indexeddb": "^9.0.12",
+    "yjs": "^13.6.18"
+  },
+  "devDependencies": {
+    "@crxjs/vite-plugin": "^2.0.0",
+    "@types/chrome": "^0.0.268",
+    "@types/jsdom": "^21.1.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "autoprefixer": "^10.4.20",
+    "fake-indexeddb": "^6.0.0",
+    "jsdom": "^25.0.0",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vite": "^5.4.0"
+  }
+}

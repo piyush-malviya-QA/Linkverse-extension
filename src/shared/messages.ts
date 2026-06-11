@@ -61,6 +61,10 @@ export interface UnpairDeviceMessage {
   type: 'UNPAIR_DEVICE'
 }
 
+export interface GetPairingInfoMessage {
+  type: 'GET_PAIRING_INFO'
+}
+
 export type SWMessage =
   | AnalyzeTabMessage
   | SaveLinkMessage
@@ -73,6 +77,7 @@ export type SWMessage =
   | GetSyncStatusMessage
   | PairDeviceMessage
   | UnpairDeviceMessage
+  | GetPairingInfoMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -136,6 +141,12 @@ export interface PairResponse {
   error?: string
 }
 
+export interface PairingInfoResponse {
+  type: 'PAIRING_INFO'
+  qrPayload: string  // JSON {docId, secret, wsUrl} — render as QR, mobile scans it
+  created: boolean   // true if a fresh secret was just minted
+}
+
 export type SWResponse =
   | AnalysisResponse
   | SaveResponse
@@ -148,3 +159,4 @@ export type SWResponse =
   | ErrorResponse
   | SyncStatusResponse
   | PairResponse
+  | PairingInfoResponse

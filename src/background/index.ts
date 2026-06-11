@@ -4,6 +4,7 @@ import { extractMetaFromDom, DomMetadata } from './domExtractor'
 import { analyzeActiveTab, analyzeRemoteUrl } from './analyze'
 import type { SWMessage, SWResponse } from '../shared/messages'
 import { initSyncProvider, getSyncProvider } from './sync/wsSyncProvider'
+import { getOrCreatePairingInfo, buildQrPayload } from './sync/pairingInfo'
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
@@ -195,6 +196,24 @@ async function handleMessage(message: SWMessage): Promise<SWResponse> {
       getSyncProvider()?.disconnect()
       await chrome.storage.local.remove(['linkverse_secret', 'linkverse_ws_url'])
       return { type: 'PAIR_RESULT', success: true }
+    }
+
+    case 'GET_PAIRING_INFO': {
+      try {
+        const info = await getOrCreatePairingInfo()
+        if (info.created) {
+          // A fresh secret was just persisted — start syncing with it,
+          // mirroring what PAIR_DEVICE does after storing a secret.
+          const provider = await initSyncProvider()
+          if (provider) {
+            provider.connect()
+            provider.performOneShot().catch(console.error)
+          }
+        }
+        return { type: 'PAIRING_INFO', qrPayload: buildQrPayload(info), created: info.created }
+      } catch (err) {
+        return { type: 'ERROR', message: String(err) }
+      }
     }
 
     default:

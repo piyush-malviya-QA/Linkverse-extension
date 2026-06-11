@@ -3,6 +3,7 @@ import { installUnfurlRules } from './unfurlPolicy'
 import { extractMetaFromDom, DomMetadata } from './domExtractor'
 import { analyzeActiveTab, analyzeRemoteUrl } from './analyze'
 import type { SWMessage, SWResponse } from '../shared/messages'
+import { initSyncProvider, getSyncProvider } from './sync/wsSyncProvider'
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
@@ -21,6 +22,30 @@ ensureDefaultCollections().catch(console.error)
 
 // Re-install DNR rules on every SW restart (rules are dynamic, not persistent across restarts)
 installUnfurlRules().catch(console.error)
+
+// Sync initialization
+const SYNC_ALARM_NAME = 'linkverse-sync'
+const SYNC_ALARM_PERIOD_MINUTES = 5
+
+// Trigger 1: SW startup sync
+initSyncProvider().then(provider => {
+  if (provider) provider.performOneShot().catch(console.error)
+}).catch(console.error)
+
+// Register periodic sync alarm
+chrome.alarms.get(SYNC_ALARM_NAME, (alarm) => {
+  if (!alarm) {
+    chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: SYNC_ALARM_PERIOD_MINUTES })
+  }
+})
+
+// Trigger 3: chrome.alarms periodic sync
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== SYNC_ALARM_NAME) return
+  initSyncProvider().then(provider => {
+    if (provider) provider.performOneShot().catch(console.error)
+  }).catch(console.error)
+})
 
 // ── Message handler (popup ↔ SW) ─────────────────────────────────────────────
 
@@ -93,6 +118,13 @@ async function handleMessage(message: SWMessage): Promise<SWResponse> {
     }
 
     case 'LIST_LINKS': {
+      const provider = getSyncProvider()
+      if (provider && (!provider.lastSyncAt || Date.now() - provider.lastSyncAt > 30_000)) {
+        await Promise.race([
+          provider.performOneShot(),
+          new Promise(r => setTimeout(r, 5_000)),
+        ]).catch(console.error)
+      }
       const l = await listLinks()
       return { type: 'LINKS_RESULT', links: l }
     }

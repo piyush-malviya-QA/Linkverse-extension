@@ -5,7 +5,7 @@ export default defineManifest({
   name: 'Linkverse',
   version: '0.1.0',
   description: 'Save the current page to your Linkverse library in one click.',
-  permissions: ['activeTab', 'contextMenus', 'storage', 'scripting', 'declarativeNetRequest'],
+  permissions: ['activeTab', 'contextMenus', 'storage', 'scripting', 'declarativeNetRequest', 'alarms'],
   // @ts-ignore - optional_host_permissions is valid MV3; absent from crxjs type defs
   optional_host_permissions: ['<all_urls>'],
   background: {

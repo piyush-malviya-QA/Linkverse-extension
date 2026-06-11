@@ -47,6 +47,20 @@ export interface FetchImageMessage {
   url: string
 }
 
+export interface GetSyncStatusMessage {
+  type: 'GET_SYNC_STATUS'
+}
+
+export interface PairDeviceMessage {
+  type: 'PAIR_DEVICE'
+  secret: string
+  wsUrl: string
+}
+
+export interface UnpairDeviceMessage {
+  type: 'UNPAIR_DEVICE'
+}
+
 export type SWMessage =
   | AnalyzeTabMessage
   | SaveLinkMessage
@@ -56,6 +70,9 @@ export type SWMessage =
   | UpdateLinkMessage
   | CreateCollectionMessage
   | FetchImageMessage
+  | GetSyncStatusMessage
+  | PairDeviceMessage
+  | UnpairDeviceMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -106,6 +123,19 @@ export interface ErrorResponse {
   message: string
 }
 
+export interface SyncStatusResponse {
+  type: 'SYNC_STATUS'
+  status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'not_configured'
+  lastSyncAt: number | null
+  paired: boolean
+}
+
+export interface PairResponse {
+  type: 'PAIR_RESULT'
+  success: boolean
+  error?: string
+}
+
 export type SWResponse =
   | AnalysisResponse
   | SaveResponse
@@ -116,3 +146,5 @@ export type SWResponse =
   | CollectionCreatedResponse
   | ImageDataResponse
   | ErrorResponse
+  | SyncStatusResponse
+  | PairResponse

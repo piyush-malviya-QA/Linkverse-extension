@@ -162,6 +162,41 @@ async function handleMessage(message: SWMessage): Promise<SWResponse> {
       }
     }
 
+    case 'GET_SYNC_STATUS': {
+      const stored = await chrome.storage.local.get(['linkverse_secret'])
+      const paired = !!stored.linkverse_secret
+      const provider = getSyncProvider()
+      return {
+        type: 'SYNC_STATUS',
+        status: !paired ? 'not_configured' : (provider?.status ?? 'disconnected'),
+        lastSyncAt: provider?.lastSyncAt ?? null,
+        paired,
+      }
+    }
+
+    case 'PAIR_DEVICE': {
+      try {
+        await chrome.storage.local.set({
+          linkverse_secret: message.secret,
+          linkverse_ws_url: message.wsUrl,
+        })
+        const provider = await initSyncProvider()
+        if (provider) {
+          provider.connect()
+          await provider.performOneShot().catch(console.error)
+        }
+        return { type: 'PAIR_RESULT', success: true }
+      } catch (err) {
+        return { type: 'PAIR_RESULT', success: false, error: String(err) }
+      }
+    }
+
+    case 'UNPAIR_DEVICE': {
+      getSyncProvider()?.disconnect()
+      await chrome.storage.local.remove(['linkverse_secret', 'linkverse_ws_url'])
+      return { type: 'PAIR_RESULT', success: true }
+    }
+
     default:
       return { type: 'ERROR', message: 'Unknown message type' }
   }

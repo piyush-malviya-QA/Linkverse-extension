@@ -8,6 +8,8 @@ import { LinkCard } from './components/LinkCard'
 import { Toast } from './components/Toast'
 import { EmptyState } from './components/EmptyState'
 import { SaveModal } from './components/SaveModal'
+import { PairingPanel } from './components/PairingPanel'
+import type { SyncStatusResponse } from '../shared/messages'
 
 type AppPhase = 'loading' | 'ready' | 'error'
 type ModalPhase = 'hidden' | 'analyzing' | 'preview' | 'saving' | 'saved' | 'duplicate' | 'error'
@@ -29,6 +31,8 @@ interface State {
   toastMessage: string | null
   toastType: 'success' | 'error'
   saving: boolean
+  showPairing: boolean
+  syncStatus: 'not_configured' | 'disconnected' | 'connecting' | 'syncing' | 'synced'
 }
 
 type Action =
@@ -56,6 +60,8 @@ type Action =
   | { type: 'RESTORE_LINK'; link: Link }
   | { type: 'SHOW_TOAST'; message: string; toastType: 'success' | 'error' }
   | { type: 'DISMISS_TOAST' }
+  | { type: 'TOGGLE_PAIRING'; show: boolean }
+  | { type: 'SET_SYNC_STATUS'; status: State['syncStatus'] }
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -112,6 +118,10 @@ function reducer(state: State, action: Action): State {
       return { ...state, toastMessage: action.message, toastType: action.toastType }
     case 'DISMISS_TOAST':
       return { ...state, toastMessage: null }
+    case 'TOGGLE_PAIRING':
+      return { ...state, showPairing: action.show }
+    case 'SET_SYNC_STATUS':
+      return { ...state, syncStatus: action.status }
     default:
       return state
   }
@@ -134,6 +144,8 @@ const initialState: State = {
   toastMessage: null,
   toastType: 'success',
   saving: false,
+  showPairing: false,
+  syncStatus: 'not_configured',
 }
 
 function toErrorMessage(err: unknown): string {
@@ -184,6 +196,9 @@ export default function App() {
   // Check for pending save from context menu
   useEffect(() => {
     if (state.phase !== 'ready') return
+    chrome.runtime.sendMessage({ type: 'GET_SYNC_STATUS' } satisfies SWMessage, (res: SyncStatusResponse) => {
+      dispatch({ type: 'SET_SYNC_STATUS', status: res?.status ?? 'not_configured' })
+    })
     chrome.storage.local.get('pendingSave').then((data) => {
       if (!mountedRef.current) return
       const pending = data.pendingSave as { result: AnalysisResult; tags: string[]; collectionId: string | null } | undefined
@@ -356,17 +371,35 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen w-full max-w-2xl mx-auto">
-      <Header
-        onSave={handleOpenSave}
-        saving={state.saving}
-        collections={state.collections}
-        onCreateCollection={(col) => {
-          const updated = [...state.collections, col].sort(
-            (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name)
-          )
-          dispatch({ type: 'SET_COLLECTIONS', collections: updated })
-        }}
-      />
+      <div className="flex items-center shrink-0">
+        <div className="flex-1 min-w-0">
+          <Header
+            onSave={handleOpenSave}
+            saving={state.saving}
+            collections={state.collections}
+            onCreateCollection={(col) => {
+              const updated = [...state.collections, col].sort(
+                (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name)
+              )
+              dispatch({ type: 'SET_COLLECTIONS', collections: updated })
+            }}
+          />
+        </div>
+        <button
+          onClick={() => dispatch({ type: 'TOGGLE_PAIRING', show: true })}
+          title={state.syncStatus === 'synced' ? 'Sync active' : state.syncStatus === 'not_configured' ? 'Set up sync' : 'Sync status'}
+          style={{
+            background: 'none', border: 'none', cursor: 'pointer', padding: '4px',
+            color: state.syncStatus === 'synced' ? '#6fe39a' : state.syncStatus === 'not_configured' ? '#8a93a6' : '#ffd166',
+            fontSize: '16px', lineHeight: 1,
+          }}
+        >
+          {state.syncStatus === 'synced' ? '⚡' : state.syncStatus === 'not_configured' ? '⊕' : '↻'}
+        </button>
+      </div>
+      {state.showPairing && (
+        <PairingPanel onClose={() => dispatch({ type: 'TOGGLE_PAIRING', show: false })} />
+      )}
 
       {!showEmpty && (
         <FilterBar

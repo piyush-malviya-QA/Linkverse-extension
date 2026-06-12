@@ -193,6 +193,27 @@ export default function App() {
 
   useEffect(() => { init() }, [init])
 
+  // Live sync: the offscreen document broadcasts LINKS_UPDATED whenever a remote
+  // change lands; refresh the list when we hear it. (The connection itself is
+  // kept alive in the offscreen document, so this works whether or not the
+  // popup was the trigger.)
+  useEffect(() => {
+    const onMsg = (msg: { type?: string }) => {
+      if (msg?.type !== 'LINKS_UPDATED') return
+      Promise.all([
+        sendMessage({ type: 'LIST_LINKS' }),
+        sendMessage({ type: 'LIST_COLLECTIONS' }),
+      ]).then(([linksResp, colsResp]) => {
+        if (!mountedRef.current) return
+        const links = linksResp.type === 'LINKS_RESULT' ? linksResp.links : []
+        const collections = colsResp.type === 'COLLECTIONS_RESULT' ? colsResp.collections : []
+        dispatch({ type: 'SET_READY', links, collections })
+      }).catch(() => {})
+    }
+    chrome.runtime.onMessage.addListener(onMsg)
+    return () => chrome.runtime.onMessage.removeListener(onMsg)
+  }, [])
+
   // Check for pending save from context menu
   useEffect(() => {
     if (state.phase !== 'ready') return
@@ -370,7 +391,7 @@ export default function App() {
   const showNoResults = state.phase === 'ready' && state.links.length > 0 && filteredLinks.length === 0
 
   return (
-    <div className="flex flex-col h-screen w-full max-w-2xl mx-auto">
+    <div className="flex flex-col h-screen w-full max-w-2xl mx-auto" style={{ background: '#0D0B14' }}>
       <div className="flex items-center shrink-0">
         <div className="flex-1 min-w-0">
           <Header
@@ -390,7 +411,7 @@ export default function App() {
           title={state.syncStatus === 'synced' ? 'Sync active' : state.syncStatus === 'not_configured' ? 'Set up sync' : 'Sync status'}
           style={{
             background: 'none', border: 'none', cursor: 'pointer', padding: '4px',
-            color: state.syncStatus === 'synced' ? '#6fe39a' : state.syncStatus === 'not_configured' ? '#8a93a6' : '#ffd166',
+            color: state.syncStatus === 'synced' ? '#34D399' : state.syncStatus === 'not_configured' ? '#615A7C' : '#FBBF24',
             fontSize: '16px', lineHeight: 1,
           }}
         >

@@ -177,7 +177,7 @@ export function LinkCard({ link, collections, onUpdate, onDelete }: Props) {
         <button
           onClick={() => setDeleting(true)}
           title="Delete"
-          className="flex items-center gap-1 text-faint hover:text-danger transition-colors text-xs px-2 py-1.5 rounded-md hover:bg-red-50"
+          className="flex items-center gap-1 text-faint hover:text-danger transition-colors text-xs px-2 py-1.5 rounded-md hover:bg-[rgba(248,113,122,0.12)]"
         >
           <Icon name="delete" size={13} />
           <span className="hidden sm:inline">Delete</span>

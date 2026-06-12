@@ -103,7 +103,12 @@ export function Header({ onSave, saving, onCreateCollection }: Props) {
             </button>
           </>
         )}
-        <Button onClick={onSave} disabled={saving} className="flex items-center gap-1 !px-2.5 !py-1.5 text-xs shrink-0">
+        <Button
+          onClick={onSave}
+          disabled={saving}
+          className="flex items-center gap-1 !px-2.5 !py-1.5 text-xs shrink-0"
+          style={{ background: 'linear-gradient(135deg, #7C3AED, #A855F7)', border: 'none' }}
+        >
           <Icon name="plus" size={12} />
           <span>Save</span>
         </Button>

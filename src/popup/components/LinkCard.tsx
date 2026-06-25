@@ -11,9 +11,10 @@ interface Props {
   collections: Collection[]
   onUpdate: (id: string, tags: string[], collectionId: string | null) => void
   onDelete: (id: string) => void
+  onRequestCreateCollection: (onCreated: (col: Collection) => void) => void
 }
 
-export function LinkCard({ link, collections, onUpdate, onDelete }: Props) {
+export function LinkCard({ link, collections, onUpdate, onDelete, onRequestCreateCollection }: Props) {
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [editTags, setEditTags] = useState<string[]>(link.tags ?? [])
@@ -88,7 +89,12 @@ export function LinkCard({ link, collections, onUpdate, onDelete }: Props) {
         {/* Editable fields */}
         <div className="flex flex-col gap-2">
           <TagInput value={editTags} onChange={setEditTags} />
-          <CollectionPicker collections={collections} value={editCollectionId} onChange={setEditCollectionId} />
+          <CollectionPicker
+            collections={collections}
+            value={editCollectionId}
+            onChange={setEditCollectionId}
+            onCreateNew={() => onRequestCreateCollection((col) => setEditCollectionId(col.id))}
+          />
         </div>
 
         <div className="flex gap-2 justify-end">
@@ -177,7 +183,7 @@ export function LinkCard({ link, collections, onUpdate, onDelete }: Props) {
         <button
           onClick={() => setDeleting(true)}
           title="Delete"
-          className="flex items-center gap-1 text-faint hover:text-danger transition-colors text-xs px-2 py-1.5 rounded-md hover:bg-red-50"
+          className="flex items-center gap-1 text-faint hover:text-danger transition-colors text-xs px-2 py-1.5 rounded-md hover:bg-[rgba(248,113,122,0.12)]"
         >
           <Icon name="delete" size={13} />
           <span className="hidden sm:inline">Delete</span>

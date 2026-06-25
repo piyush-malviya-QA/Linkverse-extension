@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { test, assert, summary } from './helpers'
-import { links, collections } from '../src/background/ydoc'
+import { setActiveStore } from '../src/background/ydoc'
 import type { Link } from '../src/types/interfaces'
 
 function makeLink(overrides: Partial<Link> = {}): Link {
@@ -18,12 +18,12 @@ function makeLink(overrides: Partial<Link> = {}): Link {
 }
 
 export async function runDbTests() {
-  // Reset shared singleton state before each run to prevent test pollution
-  links.clear()
-  collections.clear()
+  // Activate an isolated per-user-style store and reset it before each run to
+  // prevent test pollution. db.ts operates on whatever store is active.
+  const store = await setActiveStore('linkverse-test')
+  store.links.clear()
+  store.collections.clear()
 
-  // import the module under test
-  // NOTE: db.ts uses the singleton ydoc; for testing we test the logic directly
   const { saveLink, findByUrl } = await import('../src/background/db')
 
   await test('saveLink stores a link and returns it', async () => {

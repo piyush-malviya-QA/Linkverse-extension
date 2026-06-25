@@ -157,6 +157,28 @@ export async function analyzeActiveTab(domMeta: DomMetadata, tabUrl: string): Pr
 // ── Path B: remote URL (page not yet loaded) ─────────────────────────────────
 
 export async function analyzeRemoteUrl(rawUrl: string): Promise<AnalysisResult> {
+  // Guard: only attempt network fetch for http/https URLs.
+  // chrome://, about:, file://, etc. will cause fetch() to throw a console
+  // error (even when caught) and can never return useful metadata.
+  try {
+    const { protocol } = new URL(rawUrl)
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      const domain = getDomain(rawUrl) || 'unknown'
+      return {
+        cleanedUrl: rawUrl,
+        resolvedUrl: rawUrl,
+        originalUrl: rawUrl,
+        isShortened: false,
+        status: 'unknown',
+        isAuthGated: false,
+        title: FALLBACK_TITLE,
+        description: '',
+        favicon: `https://www.google.com/s2/favicons?domain=${domain}&sz=128`,
+        domain,
+      }
+    }
+  } catch { /* unparseable URL — fall through; pipeline will handle it gracefully */ }
+
   const cleanedUrl = cleanUrl(rawUrl) || rawUrl
   const isShortened = isShortenerUrl(cleanedUrl)
 

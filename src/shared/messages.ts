@@ -47,6 +47,33 @@ export interface FetchImageMessage {
   url: string
 }
 
+export interface RenameCollectionMessage {
+  type: 'RENAME_COLLECTION'
+  id: string
+  name: string
+}
+
+export interface DeleteCollectionMessage {
+  type: 'DELETE_COLLECTION'
+  id: string
+}
+
+export interface RenameTagMessage {
+  type: 'RENAME_TAG'
+  oldName: string
+  newName: string
+}
+
+export interface DeleteTagMessage {
+  type: 'DELETE_TAG'
+  name: string
+}
+
+export interface SetActiveUserMessage {
+  type: 'SET_ACTIVE_USER'
+  userId: string
+}
+
 export type SWMessage =
   | AnalyzeTabMessage
   | SaveLinkMessage
@@ -56,6 +83,11 @@ export type SWMessage =
   | UpdateLinkMessage
   | CreateCollectionMessage
   | FetchImageMessage
+  | RenameCollectionMessage
+  | DeleteCollectionMessage
+  | RenameTagMessage
+  | DeleteTagMessage
+  | SetActiveUserMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -96,6 +128,25 @@ export interface CollectionCreatedResponse {
   collection: Collection
 }
 
+export interface CollectionUpdatedResponse {
+  type: 'COLLECTION_UPDATED'
+  collection: Collection
+}
+
+export interface CollectionDeletedResponse {
+  type: 'COLLECTION_DELETED'
+  success: boolean
+}
+
+export interface TagUpdatedResponse {
+  type: 'TAG_UPDATED'
+  affected: number
+}
+
+export interface ActiveUserSetResponse {
+  type: 'ACTIVE_USER_SET'
+}
+
 export interface ImageDataResponse {
   type: 'IMAGE_DATA'
   dataUrl: string | null
@@ -114,5 +165,9 @@ export type SWResponse =
   | DeleteResponse
   | UpdateResponse
   | CollectionCreatedResponse
+  | CollectionUpdatedResponse
+  | CollectionDeletedResponse
+  | TagUpdatedResponse
+  | ActiveUserSetResponse
   | ImageDataResponse
   | ErrorResponse

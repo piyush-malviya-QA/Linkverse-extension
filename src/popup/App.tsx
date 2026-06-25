@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer, useCallback, useRef, useMemo } from 'react'
+import React, { useState, useEffect, useReducer, useCallback, useRef, useMemo } from 'react'
 import type { AnalysisResult } from '../background/analyze'
 import type { Link, Collection } from '../types/interfaces'
 import type { SWMessage, SWResponse } from '../shared/messages'
@@ -8,8 +8,12 @@ import { LinkCard } from './components/LinkCard'
 import { Toast } from './components/Toast'
 import { EmptyState } from './components/EmptyState'
 import { SaveModal } from './components/SaveModal'
-import { PairingPanel } from './components/PairingPanel'
-import type { SyncStatusResponse } from '../shared/messages'
+import { AuthScreen } from './components/AuthScreen'
+import { ProfilePanel } from './components/ProfilePanel'
+import { CreateCollectionModal } from './components/CreateCollectionModal'
+import { ManageScreen } from './components/ManageScreen'
+import { supabase } from '../shared/supabase'
+import type { Session } from '@supabase/supabase-js'
 
 type AppPhase = 'loading' | 'ready' | 'error'
 type ModalPhase = 'hidden' | 'analyzing' | 'preview' | 'saving' | 'saved' | 'duplicate' | 'error'
@@ -31,8 +35,6 @@ interface State {
   toastMessage: string | null
   toastType: 'success' | 'error'
   saving: boolean
-  showPairing: boolean
-  syncStatus: 'not_configured' | 'disconnected' | 'connecting' | 'syncing' | 'synced'
 }
 
 type Action =
@@ -60,8 +62,6 @@ type Action =
   | { type: 'RESTORE_LINK'; link: Link }
   | { type: 'SHOW_TOAST'; message: string; toastType: 'success' | 'error' }
   | { type: 'DISMISS_TOAST' }
-  | { type: 'TOGGLE_PAIRING'; show: boolean }
-  | { type: 'SET_SYNC_STATUS'; status: State['syncStatus'] }
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -118,10 +118,6 @@ function reducer(state: State, action: Action): State {
       return { ...state, toastMessage: action.message, toastType: action.toastType }
     case 'DISMISS_TOAST':
       return { ...state, toastMessage: null }
-    case 'TOGGLE_PAIRING':
-      return { ...state, showPairing: action.show }
-    case 'SET_SYNC_STATUS':
-      return { ...state, syncStatus: action.status }
     default:
       return state
   }
@@ -144,8 +140,6 @@ const initialState: State = {
   toastMessage: null,
   toastType: 'success',
   saving: false,
-  showPairing: false,
-  syncStatus: 'not_configured',
 }
 
 function toErrorMessage(err: unknown): string {
@@ -165,6 +159,53 @@ function sendMessage(msg: SWMessage): Promise<SWResponse> {
 
 export default function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
+
+  // ── Auth gate ──
+  const [authLoading, setAuthLoading] = useState(true)
+  const [session, setSession] = useState<Session | null>(null)
+  const [showProfile, setShowProfile] = useState(false)
+  const [showManage, setShowManage] = useState(false)
+  const [showCreateCollection, setShowCreateCollection] = useState(false)
+  // Optional callback invoked with the freshly-created collection — lets the
+  // Save modal / link-edit picker auto-select what the user just created.
+  const collectionCreatedCb = useRef<((col: Collection) => void) | null>(null)
+  const openCreateCollection = useCallback((onCreated?: (col: Collection) => void) => {
+    collectionCreatedCb.current = onCreated ?? null
+    setShowCreateCollection(true)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return
+      setSession(data.session)
+      setAuthLoading(false)
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+      setAuthLoading(false)
+    })
+    return () => {
+      active = false
+      sub.subscription.unsubscribe()
+    }
+  }, [])
+
+  const [extTheme, setExtTheme] = useState<'dark' | 'light'>(() => {
+    return (localStorage.getItem('lv-ext-theme') as 'dark' | 'light') ?? 'dark';
+  });
+
+  useEffect(() => {
+    const saved = localStorage.getItem('lv-ext-theme') ?? 'dark';
+    document.documentElement.setAttribute('data-theme', saved);
+  }, []);
+
+  const handleThemeToggle = () => {
+    const next = extTheme === 'dark' ? 'light' : 'dark';
+    setExtTheme(next);
+    localStorage.setItem('lv-ext-theme', next);
+    document.documentElement.setAttribute('data-theme', next);
+  };
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
 
@@ -191,35 +232,34 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => { init() }, [init])
-
-  // Live sync: the offscreen document broadcasts LINKS_UPDATED whenever a remote
-  // change lands; refresh the list when we hear it. (The connection itself is
-  // kept alive in the offscreen document, so this works whether or not the
-  // popup was the trigger.)
+  // Scope the service worker to the signed-in user, then load that user's data.
+  // Runs whenever the session resolves or changes, so switching accounts swaps
+  // the underlying per-user store and reloads the correct links.
   useEffect(() => {
-    const onMsg = (msg: { type?: string }) => {
-      if (msg?.type !== 'LINKS_UPDATED') return
-      Promise.all([
-        sendMessage({ type: 'LIST_LINKS' }),
-        sendMessage({ type: 'LIST_COLLECTIONS' }),
-      ]).then(([linksResp, colsResp]) => {
-        if (!mountedRef.current) return
-        const links = linksResp.type === 'LINKS_RESULT' ? linksResp.links : []
-        const collections = colsResp.type === 'COLLECTIONS_RESULT' ? colsResp.collections : []
-        dispatch({ type: 'SET_READY', links, collections })
-      }).catch(() => {})
-    }
-    chrome.runtime.onMessage.addListener(onMsg)
-    return () => chrome.runtime.onMessage.removeListener(onMsg)
-  }, [])
+    if (authLoading) return
+    let cancelled = false
+    ;(async () => {
+      if (session?.user) {
+        await chrome.storage.local.set({ lv_active_user: session.user.id })
+        try {
+          await sendMessage({ type: 'SET_ACTIVE_USER', userId: session.user.id })
+        } catch {
+          // best-effort — CRUD handlers self-heal by reading lv_active_user
+        }
+        if (cancelled || !mountedRef.current) return
+        init()
+      } else {
+        await chrome.storage.local.remove('lv_active_user')
+        if (cancelled || !mountedRef.current) return
+        dispatch({ type: 'SET_READY', links: [], collections: [] })
+      }
+    })()
+    return () => { cancelled = true }
+  }, [session, authLoading, init])
 
   // Check for pending save from context menu
   useEffect(() => {
     if (state.phase !== 'ready') return
-    chrome.runtime.sendMessage({ type: 'GET_SYNC_STATUS' } satisfies SWMessage, (res: SyncStatusResponse) => {
-      dispatch({ type: 'SET_SYNC_STATUS', status: res?.status ?? 'not_configured' })
-    })
     chrome.storage.local.get('pendingSave').then((data) => {
       if (!mountedRef.current) return
       const pending = data.pendingSave as { result: AnalysisResult; tags: string[]; collectionId: string | null } | undefined
@@ -372,6 +412,20 @@ export default function App() {
   , [state.links, state.activeCollection, state.activeDomain, state.activeTag, state.searchQuery])
 
   // ── Render ──
+  // Auth gate: while resolving the session show a minimal loader; with no
+  // session render the sign in / sign up screen; otherwise the app below.
+  if (authLoading) {
+    return (
+      <div className="flex items-center justify-center h-screen w-full bg-[var(--color-bg)]">
+        <div className="w-6 h-6 rounded-full border-2 border-line border-t-accent animate-spin" />
+      </div>
+    )
+  }
+
+  if (!session) {
+    return <AuthScreen />
+  }
+
   if (state.phase === 'error') {
     return (
       <div className="p-4 text-center">
@@ -391,36 +445,17 @@ export default function App() {
   const showNoResults = state.phase === 'ready' && state.links.length > 0 && filteredLinks.length === 0
 
   return (
-    <div className="flex flex-col h-screen w-full max-w-2xl mx-auto" style={{ background: '#0D0B14' }}>
-      <div className="flex items-center shrink-0">
-        <div className="flex-1 min-w-0">
-          <Header
-            onSave={handleOpenSave}
-            saving={state.saving}
-            collections={state.collections}
-            onCreateCollection={(col) => {
-              const updated = [...state.collections, col].sort(
-                (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name)
-              )
-              dispatch({ type: 'SET_COLLECTIONS', collections: updated })
-            }}
-          />
-        </div>
-        <button
-          onClick={() => dispatch({ type: 'TOGGLE_PAIRING', show: true })}
-          title={state.syncStatus === 'synced' ? 'Sync active' : state.syncStatus === 'not_configured' ? 'Set up sync' : 'Sync status'}
-          style={{
-            background: 'none', border: 'none', cursor: 'pointer', padding: '4px',
-            color: state.syncStatus === 'synced' ? '#34D399' : state.syncStatus === 'not_configured' ? '#615A7C' : '#FBBF24',
-            fontSize: '16px', lineHeight: 1,
-          }}
-        >
-          {state.syncStatus === 'synced' ? '⚡' : state.syncStatus === 'not_configured' ? '⊕' : '↻'}
-        </button>
-      </div>
-      {state.showPairing && (
-        <PairingPanel onClose={() => dispatch({ type: 'TOGGLE_PAIRING', show: false })} />
-      )}
+    <div className="flex flex-col h-screen w-full max-w-2xl mx-auto bg-[var(--color-bg)]">
+      <Header
+        onSave={handleOpenSave}
+        saving={state.saving}
+        collections={state.collections}
+        theme={extTheme}
+        onThemeToggle={handleThemeToggle}
+        userEmail={session.user.email ?? null}
+        onOpenProfile={() => setShowProfile(true)}
+        onOpenManage={() => setShowManage(true)}
+      />
 
       {!showEmpty && (
         <FilterBar
@@ -478,6 +513,7 @@ export default function App() {
                 collections={state.collections}
                 onUpdate={handleUpdate}
                 onDelete={handleDelete}
+                onRequestCreateCollection={openCreateCollection}
               />
             ))}
           </div>
@@ -494,10 +530,49 @@ export default function App() {
           error={state.modalError}
           onTagsChange={(tags) => dispatch({ type: 'SET_MODAL_TAGS', tags })}
           onCollectionChange={(id) => dispatch({ type: 'SET_MODAL_COLLECTION', id })}
+          onCreateCollection={() => openCreateCollection((col) => dispatch({ type: 'SET_MODAL_COLLECTION', id: col.id }))}
           onSave={handleSave}
           onClose={() => {
             chrome.storage.local.remove('pendingSave')
             dispatch({ type: 'CLOSE_MODAL' })
+          }}
+        />
+      )}
+
+      {showProfile && (
+        <ProfilePanel
+          user={session.user}
+          onSignOut={() => {
+            setShowProfile(false)
+            supabase.auth.signOut()
+          }}
+          onClose={() => setShowProfile(false)}
+        />
+      )}
+
+      {showManage && (
+        <ManageScreen
+          collections={state.collections}
+          links={state.links}
+          onChanged={init}
+          onClose={() => setShowManage(false)}
+        />
+      )}
+
+      {showCreateCollection && (
+        <CreateCollectionModal
+          onCreated={(col) => {
+            const updated = [...state.collections, col].sort(
+              (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name)
+            )
+            dispatch({ type: 'SET_COLLECTIONS', collections: updated })
+            dispatch({ type: 'SHOW_TOAST', message: 'Collection created', toastType: 'success' })
+            collectionCreatedCb.current?.(col)
+            collectionCreatedCb.current = null
+          }}
+          onClose={() => {
+            collectionCreatedCb.current = null
+            setShowCreateCollection(false)
           }}
         />
       )}

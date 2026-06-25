@@ -1,16 +1,103 @@
-import { saveLink, listLinks, deleteLink, updateLink, listCollections, createCollection, ensureDefaultCollections } from './db'
 import { installUnfurlRules } from './unfurlPolicy'
 import { extractMetaFromDom, DomMetadata } from './domExtractor'
 import { analyzeActiveTab, analyzeRemoteUrl } from './analyze'
+import {
+  saveLink, listLinks, deleteLink, updateLink,
+  listCollections, createCollection, ensureDefaultCollections,
+  renameCollection, deleteCollection, renameTag, deleteTag,
+} from './db'
+import { setActiveStore, getActiveStore, openStore } from './ydoc'
 import type { SWMessage, SWResponse } from '../shared/messages'
-import { initSyncProvider, getSyncProvider } from './sync/wsSyncProvider'
-import { getOrCreatePairingInfo, buildQrPayload } from './sync/pairingInfo'
+
+// The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
+// the service worker. y-indexeddb flushes to IndexedDB, so the data survives
+// worker restarts. This worker handles all data CRUD plus the things that need
+// worker-only Chrome APIs (scripting, the context menu, the unfurl DNR rules).
+//
+// Data is scoped per signed-in user: each user gets their own IndexedDB store
+// (`linkverse-u-<userId>`). The popup writes the active user id to
+// chrome.storage.local['lv_active_user'] on auth changes; this worker reads it
+// to activate the right store before any CRUD, so different accounts never see
+// each other's links.
+
+const LEGACY_DB = 'linkverse'
+const userDbName = (userId: string) => `linkverse-u-${userId}`
+
+// Message types that read/write per-user data and therefore require an active
+// user store. (ANALYZE_TAB / FETCH_IMAGE don't touch the store.)
+const USER_DATA_TYPES = new Set<SWMessage['type']>([
+  'SAVE_LINK', 'LIST_LINKS', 'LIST_COLLECTIONS', 'DELETE_LINK', 'UPDATE_LINK',
+  'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION', 'RENAME_TAG', 'DELETE_TAG',
+])
+
+let activeUserId: string | null = null
+// Serialize store activations so concurrent messages (or CRUD racing a switch
+// right after a worker restart) don't run the claim/seed steps twice.
+let ensureChain: Promise<boolean> = Promise.resolve(false)
+
+async function getStoredUserId(): Promise<string | null> {
+  const { lv_active_user } = await chrome.storage.local.get('lv_active_user')
+  return (lv_active_user as string | undefined) ?? null
+}
+
+/**
+ * The first user to authenticate after this feature shipped inherits all links
+ * saved before per-user scoping existed (the legacy global `linkverse` store).
+ * Runs once, guarded by chrome.storage['lv_legacy_claimed']; the legacy store is
+ * copied into the now-active user store and then wiped so no one else gets it.
+ */
+async function claimLegacyIfNeeded(): Promise<void> {
+  const { lv_legacy_claimed } = await chrome.storage.local.get('lv_legacy_claimed')
+  if (lv_legacy_claimed) return
+
+  const target = getActiveStore()
+  const legacy = openStore(LEGACY_DB)
+  await legacy.whenReady
+
+  for (const [id, link] of legacy.links.entries()) {
+    if (!target.links.has(id)) target.links.set(id, structuredClone(link))
+  }
+  for (const [id, col] of legacy.collections.entries()) {
+    if (!target.collections.has(id)) target.collections.set(id, structuredClone(col))
+  }
+
+  // Wipe the legacy database entirely so a second account can't inherit it.
+  try { await legacy.persistence.clearData() } catch { /* ignore */ }
+  try { legacy.doc.destroy() } catch { /* ignore */ }
+  await chrome.storage.local.set({ lv_legacy_claimed: true })
+}
+
+/**
+ * Activate the store for the given (or stored) user, running the one-time legacy
+ * claim and default-collection seeding the first time each user store is opened.
+ * Returns false when there is no signed-in user.
+ */
+function ensureUserStore(explicitUserId?: string): Promise<boolean> {
+  ensureChain = ensureChain.catch(() => false).then(async () => {
+    const userId = explicitUserId ?? await getStoredUserId()
+    if (!userId) return false
+    if (activeUserId === userId) return true
+
+    await setActiveStore(userDbName(userId))
+    await claimLegacyIfNeeded()
+
+    const seededKey = `lv_seeded_${userId}`
+    const seeded = (await chrome.storage.local.get(seededKey))[seededKey]
+    if (!seeded) {
+      await ensureDefaultCollections()
+      await chrome.storage.local.set({ [seededKey]: true })
+    }
+    // Mark active only after claim/seed succeed, so a failure retries cleanly.
+    activeUserId = userId
+    return true
+  })
+  return ensureChain
+}
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
 chrome.runtime.onInstalled.addListener(async () => {
   await installUnfurlRules()
-  await ensureDefaultCollections()
   chrome.contextMenus.create({
     id: 'save-link',
     title: 'Save to Linkverse',
@@ -18,72 +105,31 @@ chrome.runtime.onInstalled.addListener(async () => {
   })
 })
 
-// Also ensure defaults on every SW restart (in case onInstalled missed it)
-ensureDefaultCollections().catch(console.error)
-
-// Re-install DNR rules on every SW restart (rules are dynamic, not persistent across restarts)
+// Re-establish on every worker restart. (Default collections are now seeded
+// per-user inside ensureUserStore, not globally.)
 installUnfurlRules().catch(console.error)
 
-// Sync initialization
-const SYNC_ALARM_NAME = 'linkverse-sync'
-const SYNC_ALARM_PERIOD_MINUTES = 5
+// ── Message routing ──────────────────────────────────────────────────────────
 
-// Trigger 1: SW startup sync
-initSyncProvider().then(provider => {
-  if (provider) provider.performOneShot().catch(console.error)
-}).catch(console.error)
-
-// Register periodic sync alarm
-chrome.alarms.get(SYNC_ALARM_NAME, (alarm) => {
-  if (!alarm) {
-    chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: SYNC_ALARM_PERIOD_MINUTES })
-  }
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  handleSwMessage(message as SWMessage)
+    .then(sendResponse)
+    .catch((err) => sendResponse({ type: 'ERROR', message: String(err) }))
+  return true // async response
 })
 
-// Trigger 3: chrome.alarms periodic sync
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== SYNC_ALARM_NAME) return
-  initSyncProvider().then(provider => {
-    if (provider) provider.performOneShot().catch(console.error)
-  }).catch(console.error)
-})
-
-// ── Message handler (popup ↔ SW) ─────────────────────────────────────────────
-
-chrome.runtime.onMessage.addListener(
-  (message: SWMessage, _sender, sendResponse: (r: SWResponse) => void) => {
-    handleMessage(message).then(sendResponse).catch((err) => {
-      sendResponse({ type: 'ERROR', message: String(err) })
-    })
-    return true  // keeps the message channel open for async response
+async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
+  if (message.type === 'SET_ACTIVE_USER') {
+    await ensureUserStore(message.userId)
+    return { type: 'ACTIVE_USER_SET' }
   }
-)
 
-async function handleMessage(message: SWMessage): Promise<SWResponse> {
+  if (USER_DATA_TYPES.has(message.type)) {
+    const ready = await ensureUserStore()
+    if (!ready) return { type: 'ERROR', message: 'Not signed in' }
+  }
+
   switch (message.type) {
-    case 'ANALYZE_TAB': {
-      try {
-        // Path A: inject content script to read live DOM
-        const results = await chrome.scripting.executeScript({
-          target: { tabId: message.tabId },
-          func: extractMetaFromDom,
-        }).catch(() => null)
-
-        const domMetaResult = results?.[0]
-        if (domMetaResult?.result) {
-          const result = await analyzeActiveTab(domMetaResult.result as DomMetadata, message.tabUrl)
-          return { type: 'ANALYSIS_RESULT', result }
-        }
-
-        // Fallback to Path B if executeScript failed (PDF, chrome://, etc.)
-        const result = await analyzeRemoteUrl(message.tabUrl)
-        if (result.title === 'Link' && message.tabTitle) result.title = message.tabTitle
-        return { type: 'ANALYSIS_RESULT', result }
-      } catch (err) {
-        return { type: 'ERROR', message: String(err) }
-      }
-    }
-
     case 'SAVE_LINK': {
       try {
         const { result, tags, collectionId } = message
@@ -113,39 +159,57 @@ async function handleMessage(message: SWMessage): Promise<SWResponse> {
       }
     }
 
-    case 'LIST_COLLECTIONS': {
-      const cols = await listCollections()
-      return { type: 'COLLECTIONS_RESULT', collections: cols }
-    }
+    case 'LIST_COLLECTIONS':
+      return { type: 'COLLECTIONS_RESULT', collections: await listCollections() }
 
-    case 'LIST_LINKS': {
-      const provider = getSyncProvider()
-      if (provider && (!provider.lastSyncAt || Date.now() - provider.lastSyncAt > 30_000)) {
-        await Promise.race([
-          provider.performOneShot(),
-          new Promise(r => setTimeout(r, 5_000)),
-        ]).catch(console.error)
+    case 'LIST_LINKS':
+      return { type: 'LINKS_RESULT', links: await listLinks() }
+
+    case 'DELETE_LINK':
+      return { type: 'DELETE_RESULT', success: await deleteLink(message.id) }
+
+    case 'UPDATE_LINK':
+      return {
+        type: 'UPDATE_RESULT',
+        link: await updateLink(message.id, { tags: message.tags, collectionId: message.collectionId }),
       }
-      const l = await listLinks()
-      return { type: 'LINKS_RESULT', links: l }
-    }
 
-    case 'DELETE_LINK': {
-      const deleted = await deleteLink(message.id)
-      return { type: 'DELETE_RESULT', success: deleted }
-    }
+    case 'CREATE_COLLECTION':
+      return { type: 'COLLECTION_CREATED', collection: await createCollection(message.name) }
 
-    case 'UPDATE_LINK': {
-      const updated = await updateLink(message.id, {
-        tags: message.tags,
-        collectionId: message.collectionId,
-      })
-      return { type: 'UPDATE_RESULT', link: updated }
-    }
+    case 'RENAME_COLLECTION':
+      return { type: 'COLLECTION_UPDATED', collection: await renameCollection(message.id, message.name) }
 
-    case 'CREATE_COLLECTION': {
-      const collection = await createCollection(message.name)
-      return { type: 'COLLECTION_CREATED', collection }
+    case 'DELETE_COLLECTION':
+      return { type: 'COLLECTION_DELETED', success: await deleteCollection(message.id) }
+
+    case 'RENAME_TAG':
+      return { type: 'TAG_UPDATED', affected: await renameTag(message.oldName, message.newName) }
+
+    case 'DELETE_TAG':
+      return { type: 'TAG_UPDATED', affected: await deleteTag(message.name) }
+
+    case 'ANALYZE_TAB': {
+      try {
+        // Path A: inject content script to read live DOM
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: message.tabId },
+          func: extractMetaFromDom,
+        }).catch(() => null)
+
+        const domMetaResult = results?.[0]
+        if (domMetaResult?.result) {
+          const result = await analyzeActiveTab(domMetaResult.result as DomMetadata, message.tabUrl)
+          return { type: 'ANALYSIS_RESULT', result }
+        }
+
+        // Fallback to Path B if executeScript failed (PDF, chrome://, etc.)
+        const result = await analyzeRemoteUrl(message.tabUrl)
+        if (result.title === 'Link' && message.tabTitle) result.title = message.tabTitle
+        return { type: 'ANALYSIS_RESULT', result }
+      } catch (err) {
+        return { type: 'ERROR', message: String(err) }
+      }
     }
 
     case 'FETCH_IMAGE': {
@@ -163,65 +227,12 @@ async function handleMessage(message: SWMessage): Promise<SWResponse> {
       }
     }
 
-    case 'GET_SYNC_STATUS': {
-      const stored = await chrome.storage.local.get(['linkverse_secret'])
-      const paired = !!stored.linkverse_secret
-      const provider = getSyncProvider()
-      return {
-        type: 'SYNC_STATUS',
-        status: !paired ? 'not_configured' : (provider?.status ?? 'disconnected'),
-        lastSyncAt: provider?.lastSyncAt ?? null,
-        paired,
-      }
-    }
-
-    case 'PAIR_DEVICE': {
-      try {
-        await chrome.storage.local.set({
-          linkverse_secret: message.secret,
-          linkverse_ws_url: message.wsUrl,
-        })
-        const provider = await initSyncProvider()
-        if (provider) {
-          provider.connect()
-          await provider.performOneShot().catch(console.error)
-        }
-        return { type: 'PAIR_RESULT', success: true }
-      } catch (err) {
-        return { type: 'PAIR_RESULT', success: false, error: String(err) }
-      }
-    }
-
-    case 'UNPAIR_DEVICE': {
-      getSyncProvider()?.disconnect()
-      await chrome.storage.local.remove(['linkverse_secret', 'linkverse_ws_url'])
-      return { type: 'PAIR_RESULT', success: true }
-    }
-
-    case 'GET_PAIRING_INFO': {
-      try {
-        const info = await getOrCreatePairingInfo()
-        if (info.created) {
-          // A fresh secret was just persisted — start syncing with it,
-          // mirroring what PAIR_DEVICE does after storing a secret.
-          const provider = await initSyncProvider()
-          if (provider) {
-            provider.connect()
-            provider.performOneShot().catch(console.error)
-          }
-        }
-        return { type: 'PAIRING_INFO', qrPayload: buildQrPayload(info), created: info.created }
-      } catch (err) {
-        return { type: 'ERROR', message: String(err) }
-      }
-    }
-
     default:
       return { type: 'ERROR', message: 'Unknown message type' }
   }
 }
 
-// ── Context menu (Path B: right-click a link target) ─────────────────────────
+// ── Context menu (right-click a link target) ─────────────────────────────────
 
 chrome.contextMenus.onClicked.addListener(async (info) => {
   if (info.menuItemId !== 'save-link' || !info.linkUrl) return
@@ -231,11 +242,7 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
 
     // Store as pending save so the popup can show the save modal
     await chrome.storage.local.set({
-      pendingSave: {
-        result,
-        tags: [],
-        collectionId: null,
-      },
+      pendingSave: { result, tags: [], collectionId: null },
     })
 
     // Open popup automatically (requires Chrome 127+; falls back to badge)

@@ -18,6 +18,7 @@ interface Props {
   error: string | null
   onTagsChange: (tags: string[]) => void
   onCollectionChange: (id: string | null) => void
+  onCreateCollection: () => void
   onSave: () => void
   onClose: () => void
 }
@@ -31,6 +32,7 @@ export function SaveModal({
   error,
   onTagsChange,
   onCollectionChange,
+  onCreateCollection,
   onSave,
   onClose,
 }: Props) {
@@ -60,7 +62,7 @@ export function SaveModal({
 
             <div className="px-4 pb-3 flex flex-col gap-2">
               <TagInput value={tags} onChange={onTagsChange} />
-              <CollectionPicker collections={collections} value={collectionId} onChange={onCollectionChange} />
+              <CollectionPicker collections={collections} value={collectionId} onChange={onCollectionChange} onCreateNew={onCreateCollection} />
             </div>
 
             <div className="flex items-center justify-end gap-2 px-4 pb-4">

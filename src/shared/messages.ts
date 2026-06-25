@@ -47,22 +47,31 @@ export interface FetchImageMessage {
   url: string
 }
 
-export interface GetSyncStatusMessage {
-  type: 'GET_SYNC_STATUS'
+export interface RenameCollectionMessage {
+  type: 'RENAME_COLLECTION'
+  id: string
+  name: string
 }
 
-export interface PairDeviceMessage {
-  type: 'PAIR_DEVICE'
-  secret: string
-  wsUrl: string
+export interface DeleteCollectionMessage {
+  type: 'DELETE_COLLECTION'
+  id: string
 }
 
-export interface UnpairDeviceMessage {
-  type: 'UNPAIR_DEVICE'
+export interface RenameTagMessage {
+  type: 'RENAME_TAG'
+  oldName: string
+  newName: string
 }
 
-export interface GetPairingInfoMessage {
-  type: 'GET_PAIRING_INFO'
+export interface DeleteTagMessage {
+  type: 'DELETE_TAG'
+  name: string
+}
+
+export interface SetActiveUserMessage {
+  type: 'SET_ACTIVE_USER'
+  userId: string
 }
 
 export type SWMessage =
@@ -74,10 +83,11 @@ export type SWMessage =
   | UpdateLinkMessage
   | CreateCollectionMessage
   | FetchImageMessage
-  | GetSyncStatusMessage
-  | PairDeviceMessage
-  | UnpairDeviceMessage
-  | GetPairingInfoMessage
+  | RenameCollectionMessage
+  | DeleteCollectionMessage
+  | RenameTagMessage
+  | DeleteTagMessage
+  | SetActiveUserMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -118,6 +128,25 @@ export interface CollectionCreatedResponse {
   collection: Collection
 }
 
+export interface CollectionUpdatedResponse {
+  type: 'COLLECTION_UPDATED'
+  collection: Collection
+}
+
+export interface CollectionDeletedResponse {
+  type: 'COLLECTION_DELETED'
+  success: boolean
+}
+
+export interface TagUpdatedResponse {
+  type: 'TAG_UPDATED'
+  affected: number
+}
+
+export interface ActiveUserSetResponse {
+  type: 'ACTIVE_USER_SET'
+}
+
 export interface ImageDataResponse {
   type: 'IMAGE_DATA'
   dataUrl: string | null
@@ -128,25 +157,6 @@ export interface ErrorResponse {
   message: string
 }
 
-export interface SyncStatusResponse {
-  type: 'SYNC_STATUS'
-  status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'not_configured'
-  lastSyncAt: number | null
-  paired: boolean
-}
-
-export interface PairResponse {
-  type: 'PAIR_RESULT'
-  success: boolean
-  error?: string
-}
-
-export interface PairingInfoResponse {
-  type: 'PAIRING_INFO'
-  qrPayload: string  // JSON {docId, secret, wsUrl} — render as QR, mobile scans it
-  created: boolean   // true if a fresh secret was just minted
-}
-
 export type SWResponse =
   | AnalysisResponse
   | SaveResponse
@@ -155,8 +165,9 @@ export type SWResponse =
   | DeleteResponse
   | UpdateResponse
   | CollectionCreatedResponse
+  | CollectionUpdatedResponse
+  | CollectionDeletedResponse
+  | TagUpdatedResponse
+  | ActiveUserSetResponse
   | ImageDataResponse
   | ErrorResponse
-  | SyncStatusResponse
-  | PairResponse
-  | PairingInfoResponse

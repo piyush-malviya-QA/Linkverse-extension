@@ -15,7 +15,7 @@ export function Toast({ message, type = 'success', onDismiss }: Props) {
 
   const bg = type === 'success' ? 'bg-[rgba(52,211,153,0.20)] border border-[rgba(52,211,153,0.40)]' : 'bg-[rgba(248,113,122,0.20)] border border-[rgba(248,113,122,0.40)]'
   return (
-    <div className={`fixed bottom-4 left-4 right-4 z-50 ${bg} text-text text-sm px-4 py-3 rounded-lg shadow-lg flex items-center gap-2`}>
+    <div className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md ${bg} text-text text-sm px-4 py-3 rounded-lg shadow-lg flex items-center gap-2`}>
       <Icon name={type === 'success' ? 'check' : 'error'} size={16} />
       <span>{message}</span>
     </div>

@@ -257,6 +257,45 @@ export default function App() {
     return () => { cancelled = true }
   }, [session, authLoading, init])
 
+  // No E2E passphrase gate anymore — sync always runs (server-side RLS is the
+  // privacy boundary now, not a client-held key). Kick a sync right after the
+  // store activates, then reload once it's done. Mirrors the mobile app's
+  // SyncProvider, which similarly just watches the session and syncs.
+  useEffect(() => {
+    if (!session?.user) return
+    let cancelled = false
+    ;(async () => {
+      try { await sendMessage({ type: 'SYNC_NOW' }) } catch { /* best-effort */ }
+      if (!cancelled && mountedRef.current) init()
+    })()
+    return () => { cancelled = true }
+  }, [session, init])
+
+  // Live updates while the popup is open: the MV3 service worker can't hold a
+  // Realtime socket, but the popup can. On a remote change, ask the worker to
+  // sync (REST), then reload the list. RLS scopes the stream to this user.
+  useEffect(() => {
+    if (!session?.user) return
+    const uid = session.user.id
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const trigger = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(async () => {
+        try { await sendMessage({ type: 'SYNC_NOW' }) } catch { /* ignore */ }
+        if (mountedRef.current) init()
+      }, 600)
+    }
+    const channel = supabase
+      .channel(`sync-${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'links', filter: `user_id=eq.${uid}` }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'collections', filter: `user_id=eq.${uid}` }, trigger)
+      .subscribe()
+    return () => {
+      if (timer) clearTimeout(timer)
+      supabase.removeChannel(channel)
+    }
+  }, [session, init])
+
   // Check for pending save from context menu
   useEffect(() => {
     if (state.phase !== 'ready') return
@@ -445,7 +484,7 @@ export default function App() {
   const showNoResults = state.phase === 'ready' && state.links.length > 0 && filteredLinks.length === 0
 
   return (
-    <div className="flex flex-col h-screen w-full max-w-2xl mx-auto bg-[var(--color-bg)]">
+    <div className="relative flex flex-col h-screen w-full max-w-2xl mx-auto bg-[var(--color-bg)]">
       <Header
         onSave={handleOpenSave}
         saving={state.saving}

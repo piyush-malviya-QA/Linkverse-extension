@@ -74,6 +74,10 @@ export interface SetActiveUserMessage {
   userId: string
 }
 
+export interface SyncNowMessage {
+  type: 'SYNC_NOW'
+}
+
 export type SWMessage =
   | AnalyzeTabMessage
   | SaveLinkMessage
@@ -88,6 +92,7 @@ export type SWMessage =
   | RenameTagMessage
   | DeleteTagMessage
   | SetActiveUserMessage
+  | SyncNowMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -147,6 +152,12 @@ export interface ActiveUserSetResponse {
   type: 'ACTIVE_USER_SET'
 }
 
+export interface SyncDoneResponse {
+  type: 'SYNC_DONE'
+  ok: boolean
+  reason?: string
+}
+
 export interface ImageDataResponse {
   type: 'IMAGE_DATA'
   dataUrl: string | null
@@ -169,5 +180,6 @@ export type SWResponse =
   | CollectionDeletedResponse
   | TagUpdatedResponse
   | ActiveUserSetResponse
+  | SyncDoneResponse
   | ImageDataResponse
   | ErrorResponse

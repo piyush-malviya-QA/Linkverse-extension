@@ -7,6 +7,8 @@ import {
   renameCollection, deleteCollection, renameTag, deleteTag,
 } from './db'
 import { setActiveStore, getActiveStore, openStore } from './ydoc'
+import { attachOutboxObserver } from './sync/outbox'
+import { runSync } from './sync/syncEngine'
 import type { SWMessage, SWResponse } from '../shared/messages'
 
 // The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
@@ -87,11 +89,23 @@ function ensureUserStore(explicitUserId?: string): Promise<boolean> {
       await ensureDefaultCollections()
       await chrome.storage.local.set({ [seededKey]: true })
     }
+    // Start capturing local edits into the outbox now that the store is loaded
+    // from IndexedDB (so the bulk load isn't mistaken for local edits).
+    attachOutboxObserver(getActiveStore(), userId)
     // Mark active only after claim/seed succeed, so a failure retries cleanly.
     activeUserId = userId
     return true
   })
   return ensureChain
+}
+
+/** Activate the stored user's store (if any) and run one sync cycle. */
+async function syncActiveUser(): Promise<{ ok: boolean; reason?: string }> {
+  const ready = await ensureUserStore()
+  if (!ready) return { ok: false, reason: 'not-signed-in' }
+  const userId = activeUserId
+  if (!userId) return { ok: false, reason: 'not-signed-in' }
+  return runSync(userId)
 }
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
@@ -109,6 +123,21 @@ chrome.runtime.onInstalled.addListener(async () => {
 // per-user inside ensureUserStore, not globally.)
 installUnfurlRules().catch(console.error)
 
+// ── Sync wake triggers ───────────────────────────────────────────────────────
+// MV3 service workers are ephemeral, so we can't hold a live Realtime socket.
+// Instead we sync via REST at wake points: worker startup, the popup opening
+// (SET_ACTIVE_USER / SYNC_NOW messages), and a periodic alarm.
+
+const SYNC_ALARM = 'lv-sync'
+
+// Worker (re)start: sync the stored user if signed in.
+syncActiveUser().catch(() => {})
+
+chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 10 })
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === SYNC_ALARM) syncActiveUser().catch(() => {})
+})
+
 // ── Message routing ──────────────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -121,7 +150,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   if (message.type === 'SET_ACTIVE_USER') {
     await ensureUserStore(message.userId)
+    // Kick a sync on user activation (e.g. popup just signed in). Fire-and-forget.
+    syncActiveUser().catch(() => {})
     return { type: 'ACTIVE_USER_SET' }
+  }
+
+  if (message.type === 'SYNC_NOW') {
+    const result = await syncActiveUser()
+    return { type: 'SYNC_DONE', ok: result.ok, reason: result.reason }
   }
 
   if (USER_DATA_TYPES.has(message.type)) {

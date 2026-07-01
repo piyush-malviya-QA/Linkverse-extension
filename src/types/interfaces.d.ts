@@ -27,6 +27,10 @@ export interface Link {
   readAt?: string;
   skipResurface?: boolean;
   notificationId?: string;
+  // Sync metadata (cross-device). updatedAt is set on every local mutation and
+  // reconciled to the server value after sync; deletedAt is a soft-delete tombstone.
+  updatedAt?: string;
+  deletedAt?: string;
 }
 
 export interface Collection {
@@ -35,6 +39,9 @@ export interface Collection {
   color?: string;
   sortOrder?: number;
   createdAt: string;
+  // Sync metadata (cross-device); see Link above.
+  updatedAt?: string;
+  deletedAt?: string;
 }
 
 export interface SearchFilters {

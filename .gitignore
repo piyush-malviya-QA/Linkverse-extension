@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.zip
 linkverse-extension-*.zip
+*.tmp
+vite.config.ts.timestamp-*.mjs

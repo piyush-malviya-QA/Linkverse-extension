@@ -13,3 +13,34 @@ export async function getDeviceId(): Promise<string> {
   await chrome.storage.local.set({ [DEVICE_ID_KEY]: id })
   return id
 }
+
+/**
+ * A human-readable name for this browser, written alongside the heartbeat so the
+ * sync-status UI can name devices (like the active-sessions screen does) instead
+ * of showing a generic "other device". Derived from the user agent as
+ * "<browser> · <os>" (e.g. "Chrome · macOS").
+ */
+export function getDeviceName(): string {
+  const ua = navigator.userAgent
+  const browser = /edg/i.test(ua)
+    ? 'Edge'
+    : /chrome|crios/i.test(ua)
+      ? 'Chrome'
+      : /firefox|fxios/i.test(ua)
+        ? 'Firefox'
+        : /safari/i.test(ua)
+          ? 'Safari'
+          : 'Browser'
+  const os = /windows/i.test(ua)
+    ? 'Windows'
+    : /mac os|macintosh/i.test(ua)
+      ? 'macOS'
+      : /android/i.test(ua)
+        ? 'Android'
+        : /iphone|ipad|ios/i.test(ua)
+          ? 'iOS'
+          : /linux/i.test(ua)
+            ? 'Linux'
+            : ''
+  return os ? `${browser} · ${os}` : browser
+}

@@ -121,12 +121,30 @@ export async function upsertRows(
 }
 
 /**
+ * Current subscription status for the signed-in user (via the get_my_subscription
+ * RPC, which is scoped to auth.uid() server-side), or null if there's no active
+ * row / the caller isn't signed in.
+ */
+export async function fetchSubscriptionStatus(): Promise<string | null> {
+  const headers = await authHeaders()
+  if (!headers) return null
+  const resp = await fetch(`${REST}/rpc/get_my_subscription`, { method: 'POST', headers, body: '{}' })
+  if (!resp.ok) return null
+  const rows = (await resp.json()) as Array<{ subscription_status: string | null }>
+  return rows[0]?.subscription_status ?? null
+}
+
+/**
  * Heartbeat: upsert `{ user_id, device_id, last_synced_at: now }` into
  * `device_sync_state` (PK: user_id,device_id) so other devices — or the
  * mobile app's SyncStatus screen — can tell this device is caught up.
  * Caller is expected to treat failures as non-fatal.
  */
-export async function reportDeviceSynced(userId: string, deviceId: string): Promise<void> {
+export async function reportDeviceSynced(
+  userId: string,
+  deviceId: string,
+  deviceName: string,
+): Promise<void> {
   const headers = await authHeaders()
   if (!headers) throw new Error('Not signed in')
   const resp = await fetch(`${REST}/device_sync_state?on_conflict=user_id,device_id`, {
@@ -135,6 +153,7 @@ export async function reportDeviceSynced(userId: string, deviceId: string): Prom
     body: JSON.stringify([{
       user_id: userId,
       device_id: deviceId,
+      device_name: deviceName,
       last_synced_at: new Date().toISOString(),
     }]),
   })

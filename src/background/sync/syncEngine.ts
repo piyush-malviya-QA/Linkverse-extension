@@ -13,8 +13,16 @@
 // mobile app's SyncStatus screen) can see the extension too.
 
 import { getActiveStore } from '../ydoc'
-import { getDeviceId } from '../../shared/deviceId'
-import { selectChanges, upsertRows, reportDeviceSynced, type RemoteRow, type UploadRow } from './restClient'
+import { getDeviceId, getDeviceName } from '../../shared/deviceId'
+import { SUBSCRIPTION_STORAGE_KEY } from '../../shared/supabaseConfig'
+import {
+  selectChanges,
+  upsertRows,
+  reportDeviceSynced,
+  fetchSubscriptionStatus,
+  type RemoteRow,
+  type UploadRow,
+} from './restClient'
 import { getOutbox, enqueue, removeFromOutbox, SYNC_ORIGIN } from './outbox'
 import type { Link, Collection } from '../../types/interfaces'
 
@@ -55,6 +63,7 @@ export async function runSync(userId: string): Promise<{ ok: boolean; reason?: s
     if (linksChanged) dedupeLinks()
     await push(userId)
     await reportDeviceSyncedSafe(userId)
+    await refreshSubscriptionStatusSafe()
     return { ok: true }
   } catch (e) {
     return { ok: false, reason: (e as Error).message }
@@ -71,9 +80,24 @@ export async function runSync(userId: string): Promise<{ ok: boolean; reason?: s
 async function reportDeviceSyncedSafe(userId: string): Promise<void> {
   try {
     const deviceId = await getDeviceId()
-    await reportDeviceSynced(userId, deviceId)
+    await reportDeviceSynced(userId, deviceId, getDeviceName())
   } catch {
     // Non-fatal — sync itself already succeeded by the time this runs.
+  }
+}
+
+/**
+ * Best-effort: cache the current subscription status in chrome.storage.local
+ * so the popup (ProfilePanel) can show a "Pro" badge without needing a
+ * Realtime socket (MV3 service workers can't hold one — this piggybacks on
+ * the existing poll cycle instead, same as link sync).
+ */
+async function refreshSubscriptionStatusSafe(): Promise<void> {
+  try {
+    const status = await fetchSubscriptionStatus()
+    await chrome.storage.local.set({ [SUBSCRIPTION_STORAGE_KEY]: status })
+  } catch {
+    // Non-fatal.
   }
 }
 

@@ -176,12 +176,20 @@ export default function App() {
 
   useEffect(() => {
     let active = true
+    // Authorize the Realtime socket with the user's token so the popup's live
+    // postgres_changes stream isn't dropped/lagged as the anon role. Re-applied
+    // on token refresh. Mirrors the mobile SyncProvider.
+    const applyRealtimeAuth = (token: string | null | undefined) => {
+      supabase.realtime.setAuth(token ?? undefined)
+    }
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return
+      applyRealtimeAuth(data.session?.access_token)
       setSession(data.session)
       setAuthLoading(false)
     })
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      applyRealtimeAuth(nextSession?.access_token)
       setSession(nextSession)
       setAuthLoading(false)
     })
@@ -208,6 +216,21 @@ export default function App() {
   };
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
+
+  // Live sync status for the header indicator. 'synced' is the resting
+  // up-to-date state; 'idle' looks the same but means "hasn't run yet".
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
+  const runSyncNow = useCallback(async () => {
+    setSyncStatus('syncing')
+    try {
+      const resp = await sendMessage({ type: 'SYNC_NOW' })
+      if (mountedRef.current) {
+        setSyncStatus(resp.type === 'SYNC_DONE' && !resp.ok ? 'error' : 'synced')
+      }
+    } catch {
+      if (mountedRef.current) setSyncStatus('error')
+    }
+  }, [])
 
   useEffect(() => {
     return () => { mountedRef.current = false }
@@ -265,11 +288,11 @@ export default function App() {
     if (!session?.user) return
     let cancelled = false
     ;(async () => {
-      try { await sendMessage({ type: 'SYNC_NOW' }) } catch { /* best-effort */ }
+      await runSyncNow()
       if (!cancelled && mountedRef.current) init()
     })()
     return () => { cancelled = true }
-  }, [session, init])
+  }, [session, init, runSyncNow])
 
   // Live updates while the popup is open: the MV3 service worker can't hold a
   // Realtime socket, but the popup can. On a remote change, ask the worker to
@@ -281,7 +304,7 @@ export default function App() {
     const trigger = () => {
       if (timer) clearTimeout(timer)
       timer = setTimeout(async () => {
-        try { await sendMessage({ type: 'SYNC_NOW' }) } catch { /* ignore */ }
+        await runSyncNow()
         if (mountedRef.current) init()
       }, 600)
     }
@@ -294,7 +317,7 @@ export default function App() {
       if (timer) clearTimeout(timer)
       supabase.removeChannel(channel)
     }
-  }, [session, init])
+  }, [session, init, runSyncNow])
 
   // Check for pending save from context menu
   useEffect(() => {
@@ -494,6 +517,8 @@ export default function App() {
         userEmail={session.user.email ?? null}
         onOpenProfile={() => setShowProfile(true)}
         onOpenManage={() => setShowManage(true)}
+        syncStatus={syncStatus}
+        onSyncClick={runSyncNow}
       />
 
       {!showEmpty && (
@@ -583,7 +608,9 @@ export default function App() {
           user={session.user}
           onSignOut={() => {
             setShowProfile(false)
-            supabase.auth.signOut()
+            // Local scope: sign out only this browser. Default ('global')
+            // revokes every device, logging the user out of mobile too.
+            supabase.auth.signOut({ scope: 'local' })
           }}
           onClose={() => setShowProfile(false)}
         />

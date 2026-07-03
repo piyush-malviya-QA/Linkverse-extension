@@ -4,6 +4,8 @@ import { Icon } from './Icon'
 import logo from '../assets/logo.png'
 import type { Collection } from '../../types/interfaces'
 
+type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error'
+
 interface Props {
   onSave: () => void
   saving: boolean
@@ -13,9 +15,48 @@ interface Props {
   userEmail: string | null
   onOpenProfile: () => void
   onOpenManage: () => void
+  syncStatus: SyncStatus
+  onSyncClick: () => void
 }
 
-export function Header({ onSave, saving, theme, onThemeToggle, userEmail, onOpenProfile, onOpenManage }: Props) {
+// Small cloud/sync glyph reflecting the live sync state. Spins while syncing,
+// green when up to date, red on error. Clicking forces a sync.
+function SyncButton({ status, onClick }: { status: SyncStatus; onClick: () => void }) {
+  const title =
+    status === 'syncing' ? 'Syncing…'
+      : status === 'error' ? 'Sync failed — click to retry'
+        : status === 'synced' ? 'Up to date — click to sync'
+          : 'Sync now'
+  const color =
+    status === 'error' ? 'text-danger'
+      : status === 'synced' ? 'text-emerald-500'
+        : 'text-muted'
+
+  return (
+    <button
+      onClick={onClick}
+      disabled={status === 'syncing'}
+      title={title}
+      className={`flex items-center justify-center p-1.5 ${color} hover:text-text transition-colors rounded-md hover:bg-panel shrink-0`}
+    >
+      {status === 'syncing' ? (
+        <svg className="animate-spin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+        </svg>
+      ) : status === 'error' ? (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M18.4 15.6A5 5 0 0 0 16 6h-1.26A8 8 0 1 0 4 15.24"/><line x1="12" y1="13" x2="12" y2="17"/><line x1="12" y1="20" x2="12.01" y2="20"/>
+        </svg>
+      ) : (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M20 17.58A5 5 0 0 0 18 8h-1.26A8 8 0 1 0 4 16.25"/><polyline points="9 15 11 17 15 12"/>
+        </svg>
+      )}
+    </button>
+  )
+}
+
+export function Header({ onSave, saving, theme, onThemeToggle, userEmail, onOpenProfile, onOpenManage, syncStatus, onSyncClick }: Props) {
   function openFullPage() {
     chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/full-page.html') })
   }
@@ -30,6 +71,7 @@ export function Header({ onSave, saving, theme, onThemeToggle, userEmail, onOpen
 
       {/* Actions */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <SyncButton status={syncStatus} onClick={onSyncClick} />
         <button
           onClick={onOpenManage}
           title="Manage collections & tags"

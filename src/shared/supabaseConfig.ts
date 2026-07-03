@@ -7,3 +7,8 @@ export const SUPABASE_ANON_KEY =
 
 // chrome.storage.local key under which supabase-js persists the auth session.
 export const AUTH_STORAGE_KEY = 'sb-linkverse-auth'
+
+// chrome.storage.local key the background sync cycle caches the current
+// subscription status under (background/sync/syncEngine.ts), read by the
+// popup (ProfilePanel) to show a "Pro" badge.
+export const SUBSCRIPTION_STORAGE_KEY = 'lv-subscription-status'

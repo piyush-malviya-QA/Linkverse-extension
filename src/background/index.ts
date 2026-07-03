@@ -32,6 +32,16 @@ const USER_DATA_TYPES = new Set<SWMessage['type']>([
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION', 'RENAME_TAG', 'DELETE_TAG',
 ])
 
+// Messages that mutate the local store and enqueue outbox entries. After these
+// we kick an immediate syncActiveUser() so the change is pushed to Supabase
+// right away — cross-device recipients (the mobile app's Realtime channel) get
+// it within ~1s instead of waiting up to 10 minutes for the alarm/popup cycle.
+const MUTATING_TYPES = new Set<SWMessage['type']>([
+  'SAVE_LINK', 'DELETE_LINK', 'UPDATE_LINK',
+  'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION',
+  'RENAME_TAG', 'DELETE_TAG',
+])
+
 let activeUserId: string | null = null
 // Serialize store activations so concurrent messages (or CRUD racing a switch
 // right after a worker restart) don't run the claim/seed steps twice.
@@ -133,7 +143,10 @@ const SYNC_ALARM = 'lv-sync'
 // Worker (re)start: sync the stored user if signed in.
 syncActiveUser().catch(() => {})
 
-chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 10 })
+// 1 minute is the Chrome MV3 minimum. Since the ephemeral worker can't hold a
+// Realtime socket, this alarm is the only background catch-up for changes made
+// on other devices, so we run it as often as Chrome allows.
+chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 1 })
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC_ALARM) syncActiveUser().catch(() => {})
 })
@@ -142,7 +155,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   handleSwMessage(message as SWMessage)
-    .then(sendResponse)
+    .then((response) => {
+      sendResponse(response)
+      if (MUTATING_TYPES.has((message as SWMessage).type)) {
+        syncActiveUser().catch(() => {})
+      }
+    })
     .catch((err) => sendResponse({ type: 'ERROR', message: String(err) }))
   return true // async response
 })

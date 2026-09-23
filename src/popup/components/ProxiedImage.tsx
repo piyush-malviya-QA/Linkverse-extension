@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import type { SWMessage, SWResponse } from '../../shared/messages'
+import { sendMessage } from '../lib/api'
 
 interface Props {
   src: string
@@ -8,61 +8,36 @@ interface Props {
   onError?: () => void
 }
 
-function sendMessage(msg: SWMessage): Promise<SWResponse> {
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage(msg, (response: SWResponse) => {
-      if (chrome.runtime.lastError) return reject(chrome.runtime.lastError)
-      resolve(response)
-    })
-  })
-}
-
+// Loads the image directly; if the site blocks hotlinking/CORS, asks the
+// service worker to fetch it and hands back a data URL. Renders an empty
+// placeholder until loaded; callers own the visual fallback via onError.
 export function ProxiedImage({ src, alt, className = '', onError }: Props) {
   const [dataUrl, setDataUrl] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     if (!src) return
-    setFailed(false)
+    let alive = true
     setDataUrl(null)
+    const fail = () => { if (alive) onError?.() }
 
     const img = new Image()
-    img.onload = () => setDataUrl(src)
+    img.onload = () => { if (alive) setDataUrl(src) }
     img.onerror = () => {
       sendMessage({ type: 'FETCH_IMAGE', url: src })
         .then((resp) => {
-          if (resp.type === 'IMAGE_DATA' && resp.dataUrl) {
+          if (!alive) return
+          if (resp.type === 'IMAGE_DATA' && resp.dataUrl?.startsWith('data:image')) {
             setDataUrl(resp.dataUrl)
-          } else {
-            setFailed(true)
-            onError?.()
-          }
+          } else fail()
         })
-        .catch(() => {
-          setFailed(true)
-          onError?.()
-        })
+        .catch(fail)
     }
     img.src = src
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src])
 
-  if (failed || !dataUrl) {
-    return (
-      <div className={`bg-panel flex items-center justify-center ${className}`}>
-        <span className="text-faint text-xs">🖼</span>
-      </div>
-    )
-  }
+  if (!dataUrl) return <span className={`block ${className}`} aria-hidden />
 
-  return (
-    <img
-      src={dataUrl}
-      alt={alt}
-      className={className}
-      onError={() => {
-        setFailed(true)
-        onError?.()
-      }}
-    />
-  )
+  return <img src={dataUrl} alt={alt} className={`block ${className}`} loading="lazy" decoding="async" onError={onError} />
 }

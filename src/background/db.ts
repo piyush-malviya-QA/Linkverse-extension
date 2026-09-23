@@ -2,6 +2,7 @@ import { getActiveStore } from './ydoc'
 import type { Link, Collection } from '../types/interfaces'
 import { nowIso as now } from './sync/clock'
 import { defaultCollectionRecords } from './sync/contract'
+import { cleanUrl } from '../utils/urlCleaner'
 
 // All CRUD operates on the currently-active per-user store. The service worker
 // activates the right store (via ensureUserStore) before invoking any of these.
@@ -62,21 +63,135 @@ export async function deleteLink(id: string): Promise<boolean> {
   return true
 }
 
+/** Fields the UI may edit on a link. Every change bumps updatedAt, which is the
+ * LWW clock the sync engine pushes — so these sync to mobile unchanged. */
+export type LinkPatch = Partial<Pick<Link,
+  'title' | 'tags' | 'pinned' | 'state' | 'reminderChoice' | 'nextResurfaceAt'
+  | 'resurfaceEnabled' | 'resurfaceIntervalIdx' | 'skipResurface'
+>> & { collectionId?: string | null; readAt?: string | null }
+
+function applyPatch(existing: Link, patch: LinkPatch): Link {
+  const updated: Link = { ...existing, updatedAt: now() }
+  for (const [key, value] of Object.entries(patch) as [keyof LinkPatch, unknown][]) {
+    if (value === undefined) continue
+    // null clears the field (e.g. "mark unread" drops readAt).
+    if (value === null) { delete (updated as unknown as Record<string, unknown>)[key]; continue }
+    if (key === 'collectionId') updated.collectionId = (value as string | null) ?? undefined
+    else if (key === 'title') updated.title = String(value).trim() || existing.title
+    else (updated as unknown as Record<string, unknown>)[key] = value
+  }
+  return updated
+}
+
+/** Patch a live link. Returns the updated link. */
+export async function patchLink(id: string, patch: LinkPatch): Promise<Link> {
+  const { links } = await store()
+  const existing = links.get(id)
+  if (!existing || existing.deletedAt) throw new Error(`Link not found: ${id}`)
+  const updated = applyPatch(existing, patch)
+  links.set(id, updated)
+  return updated
+}
+
 /** Update tags and/or collectionId on an existing link. Returns the updated link. */
-export async function updateLink(
+export function updateLink(
   id: string,
   fields: { tags?: string[]; collectionId?: string | null }
 ): Promise<Link> {
-  const { links } = await store()
-  const existing = links.get(id)
-  if (!existing) throw new Error(`Link not found: ${id}`)
+  return patchLink(id, fields)
+}
 
-  const updated: Link = { ...existing, updatedAt: now() }
-  if (fields.tags !== undefined) updated.tags = fields.tags
-  if (fields.collectionId !== undefined) updated.collectionId = fields.collectionId ?? undefined
+/** Apply one patch to many links in a single transaction. Returns the updated links. */
+export async function bulkPatchLinks(ids: string[], patch: LinkPatch): Promise<Link[]> {
+  const s = await store()
+  const out: Link[] = []
+  s.doc.transact(() => {
+    for (const id of ids) {
+      const existing = s.links.get(id)
+      if (!existing || existing.deletedAt) continue
+      const updated = applyPatch(existing, patch)
+      s.links.set(id, updated)
+      out.push(updated)
+    }
+  })
+  return out
+}
 
-  links.set(id, updated)
-  return updated
+/** Soft-delete many links. Returns how many live links were deleted. */
+export async function bulkDeleteLinks(ids: string[]): Promise<number> {
+  const s = await store()
+  let n = 0
+  s.doc.transact(() => {
+    for (const id of ids) {
+      const existing = s.links.get(id)
+      if (!existing || existing.deletedAt) continue
+      s.links.set(id, { ...existing, deletedAt: now(), updatedAt: now() })
+      n++
+    }
+  })
+  return n
+}
+
+/** Undo a soft delete: clears the tombstone with a fresh edit time so the
+ * revival wins LWW on every device. Returns the restored links. */
+export async function restoreLinks(ids: string[]): Promise<Link[]> {
+  const s = await store()
+  const out: Link[] = []
+  s.doc.transact(() => {
+    for (const id of ids) {
+      const existing = s.links.get(id)
+      if (!existing || !existing.deletedAt) continue
+      const { deletedAt: _gone, ...rest } = existing
+      const restored: Link = { ...rest, updatedAt: now() }
+      s.links.set(id, restored)
+      out.push(restored)
+    }
+  })
+  return out
+}
+
+/** Look up a live link for a raw tab URL, trying the cleaned form SAVE_LINK
+ * stores first, then the raw URL. */
+export async function lookupUrl(rawUrl: string): Promise<Link | null> {
+  const cleaned = cleanUrl(rawUrl) || rawUrl
+  return (await findByUrl(cleaned)) ?? (cleaned !== rawUrl ? await findByUrl(rawUrl) : null)
+}
+
+/** Insert links from an export file, skipping URLs that are already saved.
+ * Returns how many were added. */
+export async function importLinks(incoming: Link[]): Promise<number> {
+  const s = await store()
+  const known = new Set<string>()
+  for (const l of s.links.values()) {
+    if (l.deletedAt) continue
+    known.add(l.url)
+    if (l.originalUrl) known.add(l.originalUrl)
+  }
+  let added = 0
+  s.doc.transact(() => {
+    for (const raw of incoming) {
+      if (!raw || typeof raw.url !== 'string' || known.has(raw.url)) continue
+      const id = typeof raw.id === 'string' && !s.links.has(raw.id) ? raw.id : crypto.randomUUID()
+      const { deletedAt: _d, ...rest } = raw
+      s.links.set(id, {
+        ...rest,
+        id,
+        title: raw.title || raw.url,
+        description: raw.description ?? '',
+        domain: raw.domain || safeHost(raw.url),
+        status: raw.status ?? 'unknown',
+        createdAt: raw.createdAt || now(),
+        updatedAt: now(),
+      })
+      known.add(raw.url)
+      added++
+    }
+  })
+  return added
+}
+
+function safeHost(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' }
 }
 
 /** List all live (non-tombstoned) collections, sorted by sortOrder then name. */
@@ -113,6 +228,29 @@ export async function renameCollection(id: string, name: string): Promise<Collec
   const existing = collections.get(id)
   if (!existing) throw new Error(`Collection not found: ${id}`)
   const updated: Collection = { ...existing, name, updatedAt: now() }
+  collections.set(id, updated)
+  return updated
+}
+
+/** Persist a new collection order (ids in display order). */
+export async function reorderCollections(ids: string[]): Promise<Collection[]> {
+  const s = await store()
+  s.doc.transact(() => {
+    ids.forEach((id, i) => {
+      const c = s.collections.get(id)
+      if (!c || c.deletedAt || c.sortOrder === i) return
+      s.collections.set(id, { ...c, sortOrder: i, updatedAt: now() })
+    })
+  })
+  return listCollections()
+}
+
+/** Set a collection's colour (hex from COLLECTION_SWATCHES). */
+export async function setCollectionColor(id: string, color: string): Promise<Collection> {
+  const { collections } = await store()
+  const existing = collections.get(id)
+  if (!existing) throw new Error(`Collection not found: ${id}`)
+  const updated: Collection = { ...existing, color, updatedAt: now() }
   collections.set(id, updated)
   return updated
 }

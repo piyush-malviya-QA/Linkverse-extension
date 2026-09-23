@@ -3,13 +3,16 @@ import { defineManifest } from '@crxjs/vite-plugin'
 export default defineManifest({
   manifest_version: 3,
   name: 'Linkverse',
-  version: '0.1.5',
-  description: 'Save the current page to your Linkverse library in one click.',
+  version: '0.2.0',
+  description: 'Save, organize and rediscover links — synced with the Linkverse app.',
   permissions: ['activeTab', 'contextMenus', 'storage', 'scripting', 'declarativeNetRequest', 'alarms'],
   // Supabase auth API origin — the popup calls it directly for sign in/up.
   host_permissions: ['https://wiydzctrxqkwasmbouzt.supabase.co/*'],
   // @ts-ignore - optional_host_permissions is valid MV3; absent from crxjs type defs
   optional_host_permissions: ['<all_urls>'],
+  // Lets the toolbar badge mark already-saved pages. Optional so updating the
+  // extension doesn't raise a new install-time warning; granted from Settings.
+  optional_permissions: ['tabs'],
   background: {
     service_worker: 'src/background/index.ts',
     type: 'module',
@@ -31,7 +34,14 @@ export default defineManifest({
         default: 'Ctrl+Shift+S',
         mac: 'Command+Shift+S',
       },
-      description: 'Save current tab to Linkverse',
+      description: 'Open Linkverse on the current tab',
+    },
+    'quick-save': {
+      suggested_key: {
+        default: 'Alt+Shift+S',
+        mac: 'Alt+Shift+S',
+      },
+      description: 'Quick-save the current tab without opening the popup',
     },
   },
 })

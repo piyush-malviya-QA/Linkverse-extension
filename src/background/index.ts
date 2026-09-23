@@ -169,8 +169,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   if (message.type === 'SET_ACTIVE_USER') {
     await ensureUserStore(message.userId)
-    // Popup opened or signed in: sync, and refresh the cached plan status.
-    syncActiveUser().catch(() => {})
+    // The popup follows this with SYNC_NOW, so no sync here. Refresh the
+    // cached plan status (rate-limited inside refreshSubscriptionNow).
     refreshSubscriptionNow().catch(() => {})
     return { type: 'ACTIVE_USER_SET' }
   }

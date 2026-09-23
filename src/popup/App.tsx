@@ -258,14 +258,19 @@ export default function App() {
   // Scope the service worker to the signed-in user, then load that user's data.
   // Runs whenever the session resolves or changes, so switching accounts swaps
   // the underlying per-user store and reloads the correct links.
+  // Keyed on the user id, not the session object: the session is replaced on
+  // every token refresh, which used to re-run these effects (re-activating the
+  // store, re-syncing, rebuilding the realtime channel) with the same user.
+  const userId = session?.user?.id ?? null
+
   useEffect(() => {
     if (authLoading) return
     let cancelled = false
     ;(async () => {
-      if (session?.user) {
-        await chrome.storage.local.set({ lv_active_user: session.user.id })
+      if (userId) {
+        await chrome.storage.local.set({ lv_active_user: userId })
         try {
-          await sendMessage({ type: 'SET_ACTIVE_USER', userId: session.user.id })
+          await sendMessage({ type: 'SET_ACTIVE_USER', userId })
         } catch {
           // best-effort — CRUD handlers self-heal by reading lv_active_user
         }
@@ -278,28 +283,28 @@ export default function App() {
       }
     })()
     return () => { cancelled = true }
-  }, [session, authLoading, init])
+  }, [userId, authLoading, init])
 
   // No E2E passphrase gate anymore — sync always runs (server-side RLS is the
   // privacy boundary now, not a client-held key). Kick a sync right after the
   // store activates, then reload once it's done. Mirrors the mobile app's
   // SyncProvider, which similarly just watches the session and syncs.
   useEffect(() => {
-    if (!session?.user) return
+    if (!userId) return
     let cancelled = false
     ;(async () => {
       await runSyncNow()
       if (!cancelled && mountedRef.current) init()
     })()
     return () => { cancelled = true }
-  }, [session, init, runSyncNow])
+  }, [userId, init, runSyncNow])
 
   // Live updates while the popup is open: the MV3 service worker can't hold a
   // Realtime socket, but the popup can. On a remote change, ask the worker to
   // sync (REST), then reload the list. RLS scopes the stream to this user.
   useEffect(() => {
-    if (!session?.user) return
-    const uid = session.user.id
+    if (!userId) return
+    const uid = userId
     let timer: ReturnType<typeof setTimeout> | null = null
     const trigger = () => {
       if (timer) clearTimeout(timer)
@@ -317,7 +322,7 @@ export default function App() {
       if (timer) clearTimeout(timer)
       supabase.removeChannel(channel)
     }
-  }, [session, init, runSyncNow])
+  }, [userId, init, runSyncNow])
 
   // Check for pending save from context menu
   useEffect(() => {

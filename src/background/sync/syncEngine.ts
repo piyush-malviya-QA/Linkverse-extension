@@ -45,6 +45,9 @@ type Table = 'links' | 'collections'
 
 const HEARTBEAT_INTERVAL_MS = 10 * 60_000
 const SUBSCRIPTION_INTERVAL_MS = 6 * 60 * 60_000
+// Minimum gap for forced refreshes (popup open), so repeated opens or
+// re-renders can't turn into a burst of RPCs.
+const SUBSCRIPTION_FORCE_MIN_MS = 60_000
 
 const cursorKey = (userId: string, table: Table) => `lv-cursor-${userId}-${table}`
 const migratedKey = (userId: string) => `lv-migrated-${userId}`
@@ -144,12 +147,13 @@ async function reportDeviceSyncedSafe(userId: string, changed: boolean): Promise
 /**
  * Cache the subscription status for the popup's "Pro" badge (MV3 service
  * workers can't hold a Realtime socket). Status changes rarely, so this runs
- * at most every few hours; refreshSubscriptionNow() forces it on popup open.
+ * at most every few hours; refreshSubscriptionNow() forces it on popup open
+ * (still at most once a minute).
  */
 async function refreshSubscriptionStatusSafe(force = false): Promise<void> {
   try {
     const last = Number(await getFlag(SUBSCRIPTION_AT_KEY)) || 0
-    if (!force && Date.now() - last < SUBSCRIPTION_INTERVAL_MS) return
+    if (Date.now() - last < (force ? SUBSCRIPTION_FORCE_MIN_MS : SUBSCRIPTION_INTERVAL_MS)) return
     const status = await fetchSubscriptionStatus()
     await chrome.storage.local.set({ [SUBSCRIPTION_STORAGE_KEY]: status, [SUBSCRIPTION_AT_KEY]: Date.now() })
   } catch {

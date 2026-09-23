@@ -17,6 +17,8 @@ import { cx } from './ui/cx'
 type State =
   | { kind: 'loading' }
   | { kind: 'unsupported' }
+  | { kind: 'idle'; tab: chrome.tabs.Tab }
+  | { kind: 'analyzing'; tab: chrome.tabs.Tab }
   | { kind: 'preview'; result: AnalysisResult; source: 'tab' | 'context' }
   | { kind: 'saved'; link: Link; justSaved: boolean }
   | { kind: 'error'; message: string }
@@ -56,7 +58,18 @@ function useCurrentPage(enabled: boolean, defaultCollectionId: string | null) {
       const found = await request({ type: 'FIND_LINK_BY_URL', url: tab.url! }, 'LINK_LOOKUP')
       if (found.link) { setState({ kind: 'saved', link: found.link, justSaved: false }); return }
 
-      const resp = await request({ type: 'ANALYZE_TAB', tabId: tab.id, tabUrl: tab.url!, tabTitle: tab.title ?? '' }, 'ANALYSIS_RESULT')
+      // Don't auto-analyze/preview the save form — wait for an explicit Save click.
+      setState({ kind: 'idle', tab })
+    } catch (err) {
+      setState({ kind: 'error', message: toErrorMessage(err) })
+    }
+  }, [])
+
+  const beginSave = useCallback(async (tab: chrome.tabs.Tab) => {
+    if (!tab.id || !tab.url) return
+    setState({ kind: 'analyzing', tab })
+    try {
+      const resp = await request({ type: 'ANALYZE_TAB', tabId: tab.id, tabUrl: tab.url, tabTitle: tab.title ?? '' }, 'ANALYSIS_RESULT')
       // Redirects/cleaning can map to a URL that *is* saved.
       const again = await request({ type: 'FIND_LINK_BY_URL', url: resp.result.resolvedUrl || resp.result.cleanedUrl }, 'LINK_LOOKUP')
       if (again.link) { setState({ kind: 'saved', link: again.link, justSaved: false }); return }
@@ -75,7 +88,7 @@ function useCurrentPage(enabled: boolean, defaultCollectionId: string | null) {
     setCollectionId(defaultCollectionId)
   }, [state, defaultCollectionId])
 
-  return { state, setState, tags, setTags, collectionId, setCollectionId, retry: resolve }
+  return { state, setState, tags, setTags, collectionId, setCollectionId, retry: resolve, beginSave }
 }
 
 interface Props {
@@ -89,7 +102,7 @@ interface Props {
 }
 
 export function CurrentPage({ enabled, library, collections, tagSuggestions, defaultCollectionId, onEdit, saveRef }: Props) {
-  const { state, setState, tags, setTags, collectionId, setCollectionId, retry } = useCurrentPage(enabled, defaultCollectionId)
+  const { state, setState, tags, setTags, collectionId, setCollectionId, retry, beginSave } = useCurrentPage(enabled, defaultCollectionId)
   const [saving, setSaving] = useState(false)
   const toast = useToast()
 
@@ -126,7 +139,7 @@ export function CurrentPage({ enabled, library, collections, tagSuggestions, def
     }
   }, [state, saving, library, tags, collectionId, setState, toast, onEdit])
 
-  saveRef.current = state.kind === 'preview' ? save : null
+  saveRef.current = state.kind === 'preview' ? save : state.kind === 'idle' ? () => beginSave(state.tab) : null
 
   if (state.kind === 'dismissed') return null
 
@@ -156,6 +169,36 @@ export function CurrentPage({ enabled, library, collections, tagSuggestions, def
         <span className="flex-1">Open a web page to save it here. Right-click any link to save it directly.</span>
       </div>,
       'border-dashed border-line-strong bg-transparent shadow-none',
+    )
+  }
+
+  if (state.kind === 'idle') {
+    const { tab } = state
+    return shell(
+      <div className="flex items-center gap-2.5 px-3 py-2.5">
+        <Globe size={15} className="text-ink-3 shrink-0" />
+        <span className="flex-1 text-xs text-ink-2 truncate">Save this page to your library</span>
+        <IconButton label="Dismiss" size="sm" onClick={() => setState({ kind: 'dismissed' })}>
+          <X size={14} />
+        </IconButton>
+        <Button size="sm" icon={<BookmarkPlus size={14} />} onClick={() => beginSave(tab)}>
+          Save
+        </Button>
+      </div>,
+      'border-line',
+    )
+  }
+
+  if (state.kind === 'analyzing') {
+    return shell(
+      <div className="flex items-center gap-3 p-3" aria-busy="true">
+        <Skeleton className="w-11 h-11 !rounded-sm" />
+        <div className="flex-1 flex flex-col gap-2">
+          <Skeleton className="h-3.5 w-4/5" />
+          <Skeleton className="h-3 w-2/5" />
+        </div>
+      </div>,
+      'border-line',
     )
   }
 
@@ -214,11 +257,17 @@ export function CurrentPage({ enabled, library, collections, tagSuggestions, def
           </p>
           <p className="text-sm font-semibold text-ink leading-snug line-clamp-2" title={r.title}>{r.title}</p>
         </div>
-        {state.source === 'context' && (
-          <IconButton label="Discard" size="sm" tooltipAlign="end" onClick={() => { chrome.storage.local.remove('pendingSave'); retry() }}>
-            <X size={14} />
-          </IconButton>
-        )}
+        <IconButton
+          label="Discard"
+          size="sm"
+          tooltipAlign="end"
+          onClick={() => {
+            if (state.source === 'context') { chrome.storage.local.remove('pendingSave'); retry() }
+            else setState({ kind: 'dismissed' })
+          }}
+        >
+          <X size={14} />
+        </IconButton>
         <Button type="submit" loading={saving} icon={<BookmarkPlus size={15} />} className="shrink-0 !h-9 !px-3.5 !font-semibold">
           Save
           <Kbd tone="inverse" className="!bg-on-accent/20 !text-on-accent">↵</Kbd>

@@ -2,10 +2,14 @@ import { installUnfurlRules } from './unfurlPolicy'
 import { extractMetaFromDom, DomMetadata } from './domExtractor'
 import { analyzeActiveTab, analyzeRemoteUrl } from './analyze'
 import {
-  saveLink, listLinks, deleteLink, updateLink,
-  listCollections, createCollection,
+  saveLink, listLinks, deleteLink, updateLink, patchLink,
+  bulkPatchLinks, bulkDeleteLinks, restoreLinks, lookupUrl, importLinks,
+  listCollections, createCollection, reorderCollections, setCollectionColor,
   renameCollection, deleteCollection, renameTag, deleteTag,
 } from './db'
+import type { AnalysisResult } from './analyze'
+import type { Link } from '../types/interfaces'
+import { BRAND_VIOLET } from '../styles/tokens'
 import { setActiveStore, getActiveStore, openStore } from './ydoc'
 import { attachOutboxObserver } from './sync/outbox'
 import { runSync, getRetryDelayMs, refreshSubscriptionNow } from './sync/syncEngine'
@@ -30,6 +34,8 @@ const userDbName = (userId: string) => `linkverse-u-${userId}`
 const USER_DATA_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'LIST_LINKS', 'LIST_COLLECTIONS', 'DELETE_LINK', 'UPDATE_LINK',
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION', 'RENAME_TAG', 'DELETE_TAG',
+  'FIND_LINK_BY_URL', 'PATCH_LINK', 'BULK_PATCH_LINKS', 'BULK_DELETE_LINKS', 'RESTORE_LINKS',
+  'REORDER_COLLECTIONS', 'SET_COLLECTION_COLOR', 'IMPORT_LINKS',
 ])
 
 // Messages that mutate the local store and enqueue outbox entries. After these
@@ -40,6 +46,13 @@ const MUTATING_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'DELETE_LINK', 'UPDATE_LINK',
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION',
   'RENAME_TAG', 'DELETE_TAG',
+  'PATCH_LINK', 'BULK_PATCH_LINKS', 'BULK_DELETE_LINKS', 'RESTORE_LINKS',
+  'REORDER_COLLECTIONS', 'SET_COLLECTION_COLOR', 'IMPORT_LINKS',
+])
+
+// Messages whose effect can change whether the active tab is saved.
+const BADGE_TYPES = new Set<SWMessage['type']>([
+  'SAVE_LINK', 'DELETE_LINK', 'BULK_DELETE_LINKS', 'RESTORE_LINKS', 'IMPORT_LINKS', 'SYNC_NOW',
 ])
 
 let activeUserId: string | null = null
@@ -116,10 +129,17 @@ async function syncActiveUser(): Promise<{ ok: boolean; reason?: string }> {
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: 'save-link',
-    title: 'Save to Linkverse',
-    contexts: ['link'],
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: 'save-link',
+      title: 'Save link to Linkverse',
+      contexts: ['link'],
+    })
+    chrome.contextMenus.create({
+      id: 'save-page',
+      title: 'Save page to Linkverse',
+      contexts: ['page'],
+    })
   })
 })
 
@@ -157,9 +177,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   handleSwMessage(message as SWMessage)
     .then((response) => {
       sendResponse(response)
-      if (MUTATING_TYPES.has((message as SWMessage).type)) {
+      const type = (message as SWMessage).type
+      if (MUTATING_TYPES.has(type)) {
         syncActiveUser().catch(() => {})
       }
+      if (BADGE_TYPES.has(type)) refreshActiveBadge().catch(() => {})
     })
     .catch((err) => sendResponse({ type: 'ERROR', message: String(err) }))
   return true // async response
@@ -187,28 +209,7 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   switch (message.type) {
     case 'SAVE_LINK': {
       try {
-        const { result, tags, collectionId } = message
-        const link = {
-          id: crypto.randomUUID(),
-          url: result.resolvedUrl || result.cleanedUrl,
-          originalUrl: result.isShortened ? result.originalUrl : undefined,
-          title: result.title,
-          description: result.description,
-          domain: result.domain,
-          platform: result.platform,
-          image: result.image,
-          favicon: result.favicon,
-          author: result.author,
-          status: result.status,
-          errorDetail: result.errorDetail,
-          tags,
-          collectionId: collectionId ?? undefined,
-          createdAt: new Date().toISOString(),
-          state: 'unread' as const,
-        }
-        const saved = await saveLink(link, tags)
-        const isDuplicate = saved.id !== link.id
-        return { type: 'SAVE_RESULT', saved: !isDuplicate, duplicate: isDuplicate, link: saved }
+        return await saveAnalysis(message.result, message.tags, message.collectionId)
       } catch (err) {
         return { type: 'ERROR', message: String(err) }
       }
@@ -229,6 +230,30 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
         link: await updateLink(message.id, { tags: message.tags, collectionId: message.collectionId }),
       }
 
+    case 'FIND_LINK_BY_URL':
+      return { type: 'LINK_LOOKUP', link: await lookupUrl(message.url) }
+
+    case 'PATCH_LINK':
+      return { type: 'UPDATE_RESULT', link: await patchLink(message.id, message.patch) }
+
+    case 'BULK_PATCH_LINKS':
+      return { type: 'LINKS_UPDATED', links: await bulkPatchLinks(message.ids, message.patch) }
+
+    case 'BULK_DELETE_LINKS':
+      return { type: 'COUNT', count: await bulkDeleteLinks(message.ids) }
+
+    case 'RESTORE_LINKS':
+      return { type: 'LINKS_UPDATED', links: await restoreLinks(message.ids) }
+
+    case 'REORDER_COLLECTIONS':
+      return { type: 'COLLECTIONS_RESULT', collections: await reorderCollections(message.ids) }
+
+    case 'SET_COLLECTION_COLOR':
+      return { type: 'COLLECTION_UPDATED', collection: await setCollectionColor(message.id, message.color) }
+
+    case 'IMPORT_LINKS':
+      return { type: 'COUNT', count: await importLinks(message.links) }
+
     case 'CREATE_COLLECTION':
       return { type: 'COLLECTION_CREATED', collection: await createCollection(message.name) }
 
@@ -246,21 +271,7 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
 
     case 'ANALYZE_TAB': {
       try {
-        // Path A: inject content script to read live DOM
-        const results = await chrome.scripting.executeScript({
-          target: { tabId: message.tabId },
-          func: extractMetaFromDom,
-        }).catch(() => null)
-
-        const domMetaResult = results?.[0]
-        if (domMetaResult?.result) {
-          const result = await analyzeActiveTab(domMetaResult.result as DomMetadata, message.tabUrl)
-          return { type: 'ANALYSIS_RESULT', result }
-        }
-
-        // Fallback to Path B if executeScript failed (PDF, chrome://, etc.)
-        const result = await analyzeRemoteUrl(message.tabUrl)
-        if (result.title === 'Link' && message.tabTitle) result.title = message.tabTitle
+        const result = await analyzeTab(message.tabId, message.tabUrl, message.tabTitle)
         return { type: 'ANALYSIS_RESULT', result }
       } catch (err) {
         return { type: 'ERROR', message: String(err) }
@@ -287,17 +298,138 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   }
 }
 
-// ── Context menu (right-click a link target) ─────────────────────────────────
+// ── Shared save helpers ──────────────────────────────────────────────────────
 
-chrome.contextMenus.onClicked.addListener(async (info) => {
-  if (info.menuItemId !== 'save-link' || !info.linkUrl) return
+/** Analyze an open tab: read its live DOM (path A), else fetch remotely (path B,
+ * for PDFs, chrome:// pages and anything scripting can't reach). */
+async function analyzeTab(tabId: number, tabUrl: string, tabTitle: string): Promise<AnalysisResult> {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: extractMetaFromDom,
+  }).catch(() => null)
 
+  const domMetaResult = results?.[0]
+  if (domMetaResult?.result) {
+    return analyzeActiveTab(domMetaResult.result as DomMetadata, tabUrl)
+  }
+  const result = await analyzeRemoteUrl(tabUrl)
+  if (result.title === 'Link' && tabTitle) result.title = tabTitle
+  return result
+}
+
+async function saveAnalysis(
+  result: AnalysisResult,
+  tags: string[],
+  collectionId: string | null,
+): Promise<SWResponse> {
+  const link: Link = {
+    id: crypto.randomUUID(),
+    url: result.resolvedUrl || result.cleanedUrl,
+    originalUrl: result.isShortened ? result.originalUrl : undefined,
+    title: result.title,
+    description: result.description,
+    domain: result.domain,
+    platform: result.platform,
+    image: result.image,
+    favicon: result.favicon,
+    author: result.author,
+    status: result.status,
+    errorDetail: result.errorDetail,
+    tags,
+    collectionId: collectionId ?? undefined,
+    createdAt: new Date().toISOString(),
+    state: 'unread',
+  }
+  const saved = await saveLink(link, tags)
+  const isDuplicate = saved.id !== link.id
+  return { type: 'SAVE_RESULT', saved: !isDuplicate, duplicate: isDuplicate, link: saved }
+}
+
+/** User preferences the worker needs (written by the popup's Settings). */
+async function getPrefs(): Promise<{ defaultCollectionId?: string | null }> {
+  const { lv_prefs } = await chrome.storage.local.get('lv_prefs')
+  return (lv_prefs as { defaultCollectionId?: string | null } | undefined) ?? {}
+}
+
+function isSaveableUrl(url: string | undefined): url is string {
+  return !!url && /^https?:\/\//i.test(url)
+}
+
+// ── Toolbar badge: ✓ when the active tab is already in the library ──────────
+
+// Reading tab URLs needs the optional "tabs" permission, which the user grants
+// from Settings ("Mark saved pages"). Without it tab.url is undefined and the
+// badge simply stays blank.
+chrome.action.setBadgeBackgroundColor({ color: BRAND_VIOLET }).catch(() => {})
+chrome.action.setBadgeTextColor({ color: '#FFFFFF' }).catch(() => {})
+
+async function refreshBadge(tabId: number, url: string | undefined): Promise<void> {
+  if (!isSaveableUrl(url) || !(await ensureUserStore())) {
+    await chrome.action.setBadgeText({ tabId, text: '' })
+    return
+  }
+  const saved = await lookupUrl(url)
+  await chrome.action.setBadgeText({ tabId, text: saved ? '✓' : '' })
+  await chrome.action.setTitle({ tabId, title: saved ? 'Saved in Linkverse' : 'Save to Linkverse' })
+}
+
+async function refreshActiveBadge(): Promise<void> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  if (tab?.id) await refreshBadge(tab.id, tab.url)
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  chrome.tabs.get(tabId).then((tab) => refreshBadge(tabId, tab.url)).catch(() => {})
+})
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status === 'complete' || info.url) refreshBadge(tabId, tab.url).catch(() => {})
+})
+
+/** Flash a short badge message on a tab, then settle back to the saved state. */
+async function flashBadge(tabId: number, text: string, url?: string): Promise<void> {
+  await chrome.action.setBadgeText({ tabId, text })
+  setTimeout(() => { refreshBadge(tabId, url).catch(() => {}) }, 1800)
+}
+
+// ── Quick save (keyboard command, no popup) ─────────────────────────────────
+
+chrome.commands.onCommand.addListener(async (command, commandTab) => {
+  if (command !== 'quick-save') return
+  const tab = commandTab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]
+  if (!tab?.id) return
+  if (!isSaveableUrl(tab.url) || !(await ensureUserStore())) {
+    await flashBadge(tab.id, '!', tab.url)
+    return
+  }
   try {
-    const result = await analyzeRemoteUrl(info.linkUrl)
+    const result = await analyzeTab(tab.id, tab.url, tab.title ?? '')
+    const { defaultCollectionId } = await getPrefs()
+    const resp = await saveAnalysis(result, [], defaultCollectionId ?? null)
+    await flashBadge(tab.id, resp.type === 'SAVE_RESULT' && resp.duplicate ? '=' : '+', tab.url)
+    syncActiveUser().catch(() => {})
+  } catch (err) {
+    console.error('[Linkverse SW] quick save failed:', err)
+    await flashBadge(tab.id, '!', tab.url)
+  }
+})
 
-    // Store as pending save so the popup can show the save modal
+// ── Context menus (right-click a link, or the page itself) ───────────────────
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  let result: AnalysisResult
+  try {
+    if (info.menuItemId === 'save-link' && info.linkUrl) {
+      result = await analyzeRemoteUrl(info.linkUrl)
+    } else if (info.menuItemId === 'save-page' && tab?.id && isSaveableUrl(tab.url)) {
+      result = await analyzeTab(tab.id, tab.url, tab.title ?? '')
+    } else {
+      return
+    }
+
+    const { defaultCollectionId } = await getPrefs()
+    // Stored as a pending save; the popup opens straight onto it.
     await chrome.storage.local.set({
-      pendingSave: { result, tags: [], collectionId: null },
+      pendingSave: { result, tags: [], collectionId: defaultCollectionId ?? null },
     })
 
     // Open popup automatically (requires Chrome 127+; falls back to badge)
@@ -306,7 +438,6 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
       await chrome.action.openPopup({ windowId: w.id })
     } catch {
       chrome.action.setBadgeText({ text: '1' })
-      chrome.action.setBadgeBackgroundColor({ color: '#6366F1' })
     }
   } catch (err) {
     console.error('[Linkverse SW] context menu save failed:', err)

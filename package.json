@@ -1,6 +1,6 @@
 {
   "name": "linkverse-extension",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,9 +10,13 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
+    "@fontsource-variable/inter": "^5.3.0",
     "@supabase/supabase-js": "^2.108.2",
+    "@tanstack/react-virtual": "^3.14.13",
     "domutils": "^3.1.0",
     "htmlparser2": "^9.1.0",
+    "lucide-react": "^1.47.0",
     "normalize-url": "^8.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

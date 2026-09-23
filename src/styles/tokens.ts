@@ -1,32 +1,32 @@
-// Surfaces
-export const bg = '#0D0B14'
-export const canvas = '#15121F'
-export const panel = '#1C1729'
-export const panel2 = '#241D35'
-export const hover = '#1C1729'
-export const selected = 'rgba(124,58,237,0.15)'
+// Theme-aware colour references for places Tailwind classes can't reach
+// (inline styles, canvas, chrome.action badges). Values live in globals.css.
+const v = (name: string) => `rgb(var(--${name}))`
 
-// Borders
-export const line = 'rgba(255,255,255,0.07)'
-export const line2 = 'rgba(255,255,255,0.07)'
-export const lineStrong = 'rgba(255,255,255,0.12)'
+export const bg = v('bg')
+export const surface = v('surface')
+export const surface2 = v('surface-2')
+export const surface3 = v('surface-3')
+export const ink = v('ink')
+export const ink2 = v('ink-2')
+export const ink3 = v('ink-3')
+export const accent = v('accent')
+export const accentBright = v('accent-bright')
+export const ok = v('ok')
+export const danger = v('danger')
+export const warn = v('warn')
+export const line = 'var(--line)'
 
-// Text
-export const text = '#F0EDF8'
-export const text2 = '#9C95B5'
-export const muted = '#9C95B5'
-export const faint = '#615A7C'
+/** Brand violet as a literal — for chrome.action badges, which can't read CSS. */
+export const BRAND_VIOLET = '#7C3AED'
 
-// Accent
-export const accent = '#8B5CF6'
-export const accent2 = '#7C3AED'
-export const accentSoft = 'rgba(124,58,237,0.15)'
-export const accentText = '#A78BFA'
-
-// Status
-export const green = '#34D399'
-export const greenSoft = 'rgba(52,211,153,0.15)'
-export const red = '#F8717A'
-export const redSoft = 'rgba(248,113,122,0.15)'
-export const amber = '#FBBF24'
-export const amberSoft = 'rgba(251,191,36,0.12)'
+/** Collection colour swatches (mobile parity). Stored on Collection.color. */
+export const COLLECTION_SWATCHES = [
+  '#8B5CF6', // violet
+  '#3B82F6', // blue
+  '#06B6D4', // cyan
+  '#10B981', // emerald
+  '#F59E0B', // amber
+  '#F97316', // orange
+  '#EF4444', // red
+  '#EC4899', // pink
+] as const

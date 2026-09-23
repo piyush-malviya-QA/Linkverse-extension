@@ -1,5 +1,8 @@
 import type { AnalysisResult } from '../background/analyze'
 import type { Link, Collection } from '../types/interfaces'
+import type { LinkPatch } from '../background/db'
+
+export type { LinkPatch }
 
 // ── Popup → SW ───────────────────────────────────────────────────────────────
 
@@ -78,6 +81,49 @@ export interface SyncNowMessage {
   type: 'SYNC_NOW'
 }
 
+export interface FindLinkByUrlMessage {
+  type: 'FIND_LINK_BY_URL'
+  url: string
+}
+
+export interface PatchLinkMessage {
+  type: 'PATCH_LINK'
+  id: string
+  patch: LinkPatch
+}
+
+export interface BulkPatchLinksMessage {
+  type: 'BULK_PATCH_LINKS'
+  ids: string[]
+  patch: LinkPatch
+}
+
+export interface BulkDeleteLinksMessage {
+  type: 'BULK_DELETE_LINKS'
+  ids: string[]
+}
+
+export interface RestoreLinksMessage {
+  type: 'RESTORE_LINKS'
+  ids: string[]
+}
+
+export interface ReorderCollectionsMessage {
+  type: 'REORDER_COLLECTIONS'
+  ids: string[]
+}
+
+export interface SetCollectionColorMessage {
+  type: 'SET_COLLECTION_COLOR'
+  id: string
+  color: string
+}
+
+export interface ImportLinksMessage {
+  type: 'IMPORT_LINKS'
+  links: Link[]
+}
+
 export type SWMessage =
   | AnalyzeTabMessage
   | SaveLinkMessage
@@ -93,6 +139,14 @@ export type SWMessage =
   | DeleteTagMessage
   | SetActiveUserMessage
   | SyncNowMessage
+  | FindLinkByUrlMessage
+  | PatchLinkMessage
+  | BulkPatchLinksMessage
+  | BulkDeleteLinksMessage
+  | RestoreLinksMessage
+  | ReorderCollectionsMessage
+  | SetCollectionColorMessage
+  | ImportLinksMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -168,6 +222,21 @@ export interface ErrorResponse {
   message: string
 }
 
+export interface LinkLookupResponse {
+  type: 'LINK_LOOKUP'
+  link: Link | null
+}
+
+export interface LinksUpdatedResponse {
+  type: 'LINKS_UPDATED'
+  links: Link[]
+}
+
+export interface CountResponse {
+  type: 'COUNT'
+  count: number
+}
+
 export type SWResponse =
   | AnalysisResponse
   | SaveResponse
@@ -183,3 +252,6 @@ export type SWResponse =
   | SyncDoneResponse
   | ImageDataResponse
   | ErrorResponse
+  | LinkLookupResponse
+  | LinksUpdatedResponse
+  | CountResponse

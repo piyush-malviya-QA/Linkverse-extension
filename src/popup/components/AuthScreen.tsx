@@ -1,10 +1,13 @@
 import React, { useState } from 'react'
-import { Button } from './Button'
-import { Toast } from './Toast'
-import logo from '../assets/logo.png'
+import { Check, Eye, EyeOff, Mail } from 'lucide-react'
 import { supabase } from '../../shared/supabase'
 import { WEBSITE_URL } from '../../shared/supabaseConfig'
 import { validatePassword } from '../../utils/passwordStrength'
+import { Brand } from './Brand'
+import { Button } from './ui/Button'
+import { Field, Input } from './ui/Input'
+import { SegmentedControl } from './ui/SegmentedControl'
+import { cx } from './ui/cx'
 
 type Mode = 'signin' | 'signup'
 
@@ -12,34 +15,36 @@ type Mode = 'signin' | 'signup'
 // landing page, the same one the mobile app and website signups use.
 const EMAIL_REDIRECT_TO = `${WEBSITE_URL}/linkverse/auth/confirmed`
 
-function PwRule({ ok, label }: { ok: boolean; label: string }) {
-  return (
-    <div className={`flex items-center gap-1.5 text-xs ${ok ? 'text-text2' : 'text-faint'}`}>
-      <span aria-hidden>{ok ? '✓' : '○'}</span>
-      <span>{label}</span>
-    </div>
-  )
-}
+type Notice = { tone: 'error' | 'success'; message: string } | null
 
-export function AuthScreen() {
+export function AuthScreen({ wide = false }: { wide?: boolean }) {
   const [mode, setMode] = useState<Mode>('signin')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPw, setShowPw] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null)
+  const [notice, setNotice] = useState<Notice>(null)
 
   const isSignUp = mode === 'signup'
-  const pwCheck = validatePassword(password)
-  const submitDisabled = loading || !email.trim() || !password || (isSignUp && !pwCheck.valid)
+  const pw = validatePassword(password)
+  const rules = [
+    { ok: pw.minLength, label: '12+ characters' },
+    { ok: pw.hasUpper, label: 'Uppercase' },
+    { ok: pw.hasLower, label: 'Lowercase' },
+    { ok: pw.hasDigit, label: 'Number' },
+  ]
+  const strength = rules.filter(r => r.ok).length
+  const submitDisabled = loading || !email.trim() || !password || (isSignUp && !pw.valid)
 
   async function handleSubmit(e?: React.FormEvent) {
     e?.preventDefault()
     const trimmed = email.trim()
     if (!trimmed || !password) {
-      setToast({ message: 'Enter both an email and a password.', type: 'error' })
+      setNotice({ tone: 'error', message: 'Enter both an email and a password.' })
       return
     }
     setLoading(true)
+    setNotice(null)
     try {
       if (isSignUp) {
         const { data, error } = await supabase.auth.signUp({
@@ -50,55 +55,71 @@ export function AuthScreen() {
         if (error) throw error
         // Empty identities array => the email is already registered (anti-enumeration).
         if (data.user && (data.user.identities?.length ?? 0) === 0) {
-          setToast({ message: 'That email is already registered. Try signing in.', type: 'error' })
+          setNotice({ tone: 'error', message: 'That email is already registered. Try signing in.' })
           setMode('signin')
           setPassword('')
           return
         }
         // No session => email confirmation is required; the user is NOT signed in yet.
         if (!data.session) {
-          setToast({ message: 'Check your email for a confirmation link, then sign in.', type: 'success' })
+          setNotice({ tone: 'success', message: 'Check your inbox for a confirmation link, then sign in.' })
           setMode('signin')
           setPassword('')
           return
         }
-        // A session was returned => confirmation is disabled; signed in immediately.
-        // onAuthStateChange in App.tsx will pick up the new session.
+        // A session was returned => signed in immediately; useAuth picks it up.
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: trimmed, password })
         if (error) throw error
-        // onAuthStateChange in App.tsx will pick up the new session.
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Please try again.'
-      setToast({ message, type: 'error' })
+      setNotice({ tone: 'error', message: err instanceof Error ? err.message : 'Please try again.' })
     } finally {
       setLoading(false)
     }
   }
 
-  const inputClass =
-    'w-full text-sm px-3 py-2.5 rounded-md border border-line bg-canvas text-text placeholder:text-faint focus:outline-none focus:border-accent transition-colors'
-
   return (
-    <div className="flex flex-col h-screen w-full max-w-2xl mx-auto bg-[var(--color-bg)]">
-      <div className="flex-1 overflow-y-auto flex flex-col justify-center px-6 py-8">
-        <div className="flex items-center gap-2.5 mb-6">
-          <img src={logo} alt="Linkverse" className="w-9 h-9 rounded-md shrink-0" />
-          <span className="text-base font-semibold text-text">Linkverse</span>
-        </div>
+    <div className={cx('relative flex flex-col w-full overflow-hidden bg-bg', wide ? 'min-h-screen items-center justify-center p-6' : 'h-screen')}>
+      {/* Brand glow */}
+      <div aria-hidden className="pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 w-[520px] h-[320px] rounded-full bg-accent/25 blur-[90px]" />
 
-        <h1 className="text-xl font-bold text-text tracking-tight">
-          {isSignUp ? 'Create account' : 'Welcome back'}
+      <div className={cx('relative flex-1 flex flex-col justify-center px-7 py-8 w-full', wide && 'max-w-[400px] flex-none rounded-xl border border-line bg-surface/80 shadow-3 bg-glass')}>
+        <Brand size={36} className="mb-7" />
+
+        <h1 className="font-display text-xl font-bold text-ink">
+          {isSignUp ? 'Create your library' : 'Welcome back'}
         </h1>
-        <p className="text-sm text-muted mt-1 mb-6">
-          {isSignUp ? 'Sign up to use Linkverse.' : 'Sign in to your Linkverse account.'}
+        <p className="text-sm text-ink-2 mt-1 mb-5">
+          {isSignUp ? 'Save anything, find it in seconds, on every device.' : 'Sign in to sync links across your devices.'}
         </p>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-text2 mb-1.5">Email</label>
-            <input
+        <SegmentedControl<Mode>
+          label="Sign in or sign up"
+          fill
+          value={mode}
+          onChange={m => { setMode(m); setNotice(null) }}
+          options={[{ value: 'signin', label: 'Sign in' }, { value: 'signup', label: 'Create account' }]}
+          className="mb-5"
+        />
+
+        {notice && (
+          <div
+            role={notice.tone === 'error' ? 'alert' : 'status'}
+            className={cx(
+              'flex items-start gap-2 mb-4 px-3 py-2.5 rounded-sm text-xs animate-fade-in',
+              notice.tone === 'error' ? 'bg-danger/10 text-danger' : 'bg-ok/10 text-ok',
+            )}
+          >
+            {notice.tone === 'success' && <Mail size={14} className="shrink-0 mt-px" />}
+            {notice.message}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+          <Field label="Email" htmlFor="lv-email">
+            <Input
+              id="lv-email"
               type="email"
               value={email}
               onChange={e => setEmail(e.target.value)}
@@ -106,65 +127,80 @@ export function AuthScreen() {
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="email"
-              className={inputClass}
+              autoFocus
+              className="!h-10"
             />
-          </div>
+          </Field>
 
-          <div>
-            <label className="block text-xs font-semibold text-text2 mb-1.5">Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              placeholder="••••••••"
-              autoCapitalize="none"
-              autoComplete={isSignUp ? 'new-password' : 'current-password'}
-              className={inputClass}
-            />
-            {!isSignUp && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor="lv-password" className="text-xs font-semibold text-ink-2">Password</label>
+              {!isSignUp && (
+                <button
+                  type="button"
+                  onClick={() => chrome.tabs.create({ url: `${WEBSITE_URL}/reset-password` })}
+                  className="text-xs font-semibold text-accent-bright hover:underline"
+                >
+                  Forgot password?
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <Input
+                id="lv-password"
+                type={showPw ? 'text' : 'password'}
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="••••••••••••"
+                autoCapitalize="none"
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+                className="!h-10 pr-10"
+              />
               <button
                 type="button"
-                onClick={() => chrome.tabs.create({ url: `${WEBSITE_URL}/linkverse/reset-password` })}
-                className="block ml-auto mt-1.5 text-xs font-semibold text-accent hover:underline"
+                onClick={() => setShowPw(s => !s)}
+                aria-label={showPw ? 'Hide password' : 'Show password'}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-[6px] text-ink-3 hover:text-ink hover:bg-surface-3"
               >
-                Forgot password?
+                {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
+            </div>
+            {isSignUp && (
+              <div className="mt-1 animate-fade-in">
+                <div className="flex gap-1" aria-hidden>
+                  {[0, 1, 2, 3].map(i => (
+                    <span
+                      key={i}
+                      className={cx(
+                        'h-1 flex-1 rounded-full transition-colors duration-base',
+                        i < strength ? (strength === 4 ? 'bg-ok' : strength >= 2 ? 'bg-warn' : 'bg-danger') : 'bg-surface-3',
+                      )}
+                    />
+                  ))}
+                </div>
+                <ul className="grid grid-cols-2 gap-x-3 gap-y-1 mt-2">
+                  {rules.map(r => (
+                    <li key={r.label} className={cx('flex items-center gap-1.5 text-2xs transition-colors', r.ok ? 'text-ok' : 'text-ink-3')}>
+                      <span className={cx('w-3.5 h-3.5 rounded-full flex items-center justify-center border', r.ok ? 'bg-ok border-ok text-on-accent' : 'border-line-strong')}>
+                        {r.ok && <Check size={9} strokeWidth={3} />}
+                      </span>
+                      {r.label}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
 
-          {isSignUp && (
-            <div className="flex flex-col gap-1 mt-0.5">
-              <PwRule ok={pwCheck.minLength} label="At least 12 characters" />
-              <PwRule ok={pwCheck.hasUpper} label="At least one uppercase letter" />
-              <PwRule ok={pwCheck.hasLower} label="At least one lowercase letter" />
-              <PwRule ok={pwCheck.hasDigit} label="At least one digit" />
-            </div>
-          )}
-
-          <Button
-            type="submit"
-            disabled={submitDisabled}
-            className="w-full !py-2.5 mt-1"
-            style={{ background: 'linear-gradient(135deg, #7C3AED, #A855F7)', border: 'none' }}
-          >
-            {loading ? 'Please wait…' : isSignUp ? 'Sign Up' : 'Sign In'}
+          <Button type="submit" size="lg" block loading={loading} disabled={submitDisabled} className="mt-1 !h-11">
+            {isSignUp ? 'Create account' : 'Sign in'}
           </Button>
         </form>
 
-        <button
-          type="button"
-          onClick={() => { setMode(isSignUp ? 'signin' : 'signup'); setToast(null) }}
-          disabled={loading}
-          className="text-sm text-muted mt-5 text-center hover:text-text transition-colors disabled:opacity-50"
-        >
-          {isSignUp ? 'Already have an account? ' : "Don't have an account? "}
-          <span className="text-accent font-semibold">{isSignUp ? 'Sign In' : 'Sign Up'}</span>
-        </button>
+        <p className="text-2xs text-ink-3 text-center mt-6">
+          Your links sync privately between this browser and the Linkverse app.
+        </p>
       </div>
-
-      {toast && (
-        <Toast message={toast.message} type={toast.type} onDismiss={() => setToast(null)} />
-      )}
     </div>
   )
 }

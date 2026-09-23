@@ -10,7 +10,7 @@ type Mode = 'signin' | 'signup'
 
 // Where Supabase sends the email-confirmation link: the website's shared
 // landing page, the same one the mobile app and website signups use.
-const EMAIL_REDIRECT_TO = `${WEBSITE_URL}/auth/confirmed`
+const EMAIL_REDIRECT_TO = `${WEBSITE_URL}/linkverse/auth/confirmed`
 
 function PwRule({ ok, label }: { ok: boolean; label: string }) {
   return (
@@ -124,7 +124,7 @@ export function AuthScreen() {
             {!isSignUp && (
               <button
                 type="button"
-                onClick={() => chrome.tabs.create({ url: `${WEBSITE_URL}/reset-password` })}
+                onClick={() => chrome.tabs.create({ url: `${WEBSITE_URL}/linkverse/reset-password` })}
                 className="block ml-auto mt-1.5 text-xs font-semibold text-accent hover:underline"
               >
                 Forgot password?

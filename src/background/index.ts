@@ -115,8 +115,7 @@ async function syncActiveUser(): Promise<{ ok: boolean; reason?: string }> {
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
-chrome.runtime.onInstalled.addListener(async () => {
-  await installUnfurlRules()
+chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: 'save-link',
     title: 'Save to Linkverse',
@@ -124,8 +123,8 @@ chrome.runtime.onInstalled.addListener(async () => {
   })
 })
 
-// Re-establish on every worker restart. (Default collections are now seeded
-// per-user inside ensureUserStore, not globally.)
+// Runs on every worker start, which includes install and update, so
+// onInstalled doesn't repeat it.
 installUnfurlRules().catch(console.error)
 
 // ── Sync wake triggers ───────────────────────────────────────────────────────

@@ -1,5 +1,7 @@
 import { getActiveStore } from './ydoc'
 import type { Link, Collection } from '../types/interfaces'
+import { nowIso as now } from './sync/clock'
+import { defaultCollectionRecords } from './sync/contract'
 
 // All CRUD operates on the currently-active per-user store. The service worker
 // activates the right store (via ensureUserStore) before invoking any of these.
@@ -9,7 +11,10 @@ async function store() {
   return s
 }
 
-/** Save a link. If url or originalUrl already exists, return the existing record unchanged. */
+/**
+ * Save a link. If url or originalUrl already exists (and isn't a soft-deleted
+ * tombstone), return the existing record unchanged.
+ */
 export async function saveLink(link: Link, tags: string[]): Promise<Link> {
   const { links } = await store()
 
@@ -19,34 +24,42 @@ export async function saveLink(link: Link, tags: string[]): Promise<Link> {
   if (existing) return existing
 
   if (!link.id) throw new Error('saveLink: link.id is required')
-  const record: Link = { ...link, tags: tags.length ? tags : link.tags }
+  const record: Link = { ...link, tags: tags.length ? tags : link.tags, updatedAt: now() }
   links.set(record.id, record)
   return record
 }
 
-/** Find a link by exact URL or originalUrl. Returns null if not found. */
+/**
+ * Find a live link by exact URL or originalUrl. Soft-deleted tombstones are
+ * skipped so a previously-deleted URL can be saved again. Returns null if none.
+ */
 export async function findByUrl(url: string): Promise<Link | null> {
   const { links } = await store()
   for (const link of links.values()) {
+    if (link.deletedAt) continue
     if (link.url === url || link.originalUrl === url) return link
   }
   return null
 }
 
-/** List all links, sorted by createdAt descending (newest first). */
+/** List all live (non-tombstoned) links, sorted by createdAt descending. */
 export async function listLinks(): Promise<Link[]> {
   const { links } = await store()
-  return [...links.values()].sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  )
+  return [...links.values()]
+    .filter(l => !l.deletedAt)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
 }
 
-/** Delete a link by id. Returns true if it existed. */
+/**
+ * Soft-delete a link by id (sets deletedAt so the tombstone syncs to other
+ * devices). Returns true if a live link existed.
+ */
 export async function deleteLink(id: string): Promise<boolean> {
   const { links } = await store()
-  const existed = links.has(id)
-  if (existed) links.delete(id)
-  return existed
+  const existing = links.get(id)
+  if (!existing || existing.deletedAt) return false
+  links.set(id, { ...existing, deletedAt: now(), updatedAt: now() })
+  return true
 }
 
 /** Update tags and/or collectionId on an existing link. Returns the updated link. */
@@ -58,7 +71,7 @@ export async function updateLink(
   const existing = links.get(id)
   if (!existing) throw new Error(`Link not found: ${id}`)
 
-  const updated: Link = { ...existing }
+  const updated: Link = { ...existing, updatedAt: now() }
   if (fields.tags !== undefined) updated.tags = fields.tags
   if (fields.collectionId !== undefined) updated.collectionId = fields.collectionId ?? undefined
 
@@ -66,18 +79,18 @@ export async function updateLink(
   return updated
 }
 
-/** List all collections, sorted by sortOrder then name. */
+/** List all live (non-tombstoned) collections, sorted by sortOrder then name. */
 export async function listCollections(): Promise<Collection[]> {
   const { collections } = await store()
-  return [...collections.values()].sort(
-    (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name)
-  )
+  return [...collections.values()]
+    .filter(c => !c.deletedAt)
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name))
 }
 
 /** Save or update a collection. */
 export async function saveCollection(collection: Collection): Promise<void> {
   const { collections } = await store()
-  collections.set(collection.id, collection)
+  collections.set(collection.id, { ...collection, updatedAt: now() })
 }
 
 /** Create a new collection. */
@@ -87,7 +100,8 @@ export async function createCollection(name: string): Promise<Collection> {
     id: crypto.randomUUID(),
     name,
     sortOrder: collections.size,
-    createdAt: new Date().toISOString(),
+    createdAt: now(),
+    updatedAt: now(),
   }
   collections.set(collection.id, collection)
   return collection
@@ -98,23 +112,24 @@ export async function renameCollection(id: string, name: string): Promise<Collec
   const { collections } = await store()
   const existing = collections.get(id)
   if (!existing) throw new Error(`Collection not found: ${id}`)
-  const updated: Collection = { ...existing, name }
+  const updated: Collection = { ...existing, name, updatedAt: now() }
   collections.set(id, updated)
   return updated
 }
 
 /**
- * Delete a collection. Links that belonged to it are kept but uncategorized
- * (their collectionId is cleared). Returns true if the collection existed.
+ * Soft-delete a collection. Links that belonged to it are kept but uncategorized
+ * (collectionId cleared, updatedAt bumped so the change syncs). Returns true if
+ * a live collection existed.
  */
 export async function deleteCollection(id: string): Promise<boolean> {
   const { links, collections } = await store()
-  const existed = collections.has(id)
-  if (!existed) return false
-  collections.delete(id)
+  const existing = collections.get(id)
+  if (!existing || existing.deletedAt) return false
+  collections.set(id, { ...existing, deletedAt: now(), updatedAt: now() })
   for (const link of links.values()) {
     if (link.collectionId === id) {
-      links.set(link.id, { ...link, collectionId: undefined })
+      links.set(link.id, { ...link, collectionId: undefined, updatedAt: now() })
     }
   }
   return true
@@ -131,11 +146,12 @@ export async function renameTag(oldName: string, newName: string): Promise<numbe
   if (!from || !to || from === to) return 0
   let changed = 0
   for (const link of links.values()) {
+    if (link.deletedAt) continue
     const tags = link.tags ?? []
     if (!tags.includes(from)) continue
     const next = tags.map(t => (t === from ? to : t))
     const deduped = [...new Set(next)]
-    links.set(link.id, { ...link, tags: deduped })
+    links.set(link.id, { ...link, tags: deduped, updatedAt: now() })
     changed++
   }
   return changed
@@ -148,24 +164,24 @@ export async function deleteTag(name: string): Promise<number> {
   if (!target) return 0
   let changed = 0
   for (const link of links.values()) {
+    if (link.deletedAt) continue
     const tags = link.tags ?? []
     if (!tags.includes(target)) continue
-    links.set(link.id, { ...link, tags: tags.filter(t => t !== target) })
+    links.set(link.id, { ...link, tags: tags.filter(t => t !== target), updatedAt: now() })
     changed++
   }
   return changed
 }
 
-/** Seed 3 default collections if none exist. */
-export async function ensureDefaultCollections(): Promise<void> {
+/** Seed the shared starter collections into a store that has no collections
+ * at all. Called by the sync engine after the first successful pull. */
+export async function ensureDefaultCollections(): Promise<boolean> {
   const { collections } = await store()
-  if (collections.size > 0) return
-  const defaults = [
-    { id: crypto.randomUUID(), name: 'Reading', color: '#5E6AD2', sortOrder: 0, createdAt: new Date().toISOString() },
-    { id: crypto.randomUUID(), name: 'Work', color: '#E5484D', sortOrder: 1, createdAt: new Date().toISOString() },
-    { id: crypto.randomUUID(), name: 'Personal', color: '#16A34A', sortOrder: 2, createdAt: new Date().toISOString() },
-  ]
-  for (const col of defaults) {
-    collections.set(col.id, col)
+  // Any row, tombstones included: an account that deleted every collection
+  // must not get the starters back.
+  if (collections.size > 0) return false
+  for (const d of defaultCollectionRecords()) {
+    collections.set(d.id, { id: d.id, name: d.name, color: d.color, sortOrder: d.sortOrder, createdAt: d.createdAt, updatedAt: d.editedAt })
   }
+  return true
 }

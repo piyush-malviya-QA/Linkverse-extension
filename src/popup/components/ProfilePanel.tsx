@@ -1,7 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '../../shared/supabase'
+import { openGetPro } from '../../shared/paddle'
+import { SUBSCRIPTION_STORAGE_KEY } from '../../shared/supabaseConfig'
 import { Icon } from './Icon'
+
+const PRO_STATUSES = new Set(['active', 'trialing'])
 
 interface Props {
   user: User
@@ -86,6 +90,31 @@ export function ProfilePanel({ user, onSignOut, onClose }: Props) {
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [thisSessionId, setThisSessionId] = useState<string | null>(null)
   const [revokingId, setRevokingId] = useState<string | null>(null)
+  const [getProBusy, setGetProBusy] = useState(false)
+  const [getProError, setGetProError] = useState<string | null>(null)
+  const [isPro, setIsPro] = useState(false)
+
+  useEffect(() => {
+    chrome.storage.local.get(SUBSCRIPTION_STORAGE_KEY).then((res) => {
+      const status = res[SUBSCRIPTION_STORAGE_KEY] as string | null | undefined
+      setIsPro(!!status && PRO_STATUSES.has(status))
+    })
+    const listener = (changes: { [key: string]: chrome.storage.StorageChange }, area: string) => {
+      if (area !== 'local' || !(SUBSCRIPTION_STORAGE_KEY in changes)) return
+      const status = changes[SUBSCRIPTION_STORAGE_KEY].newValue as string | null | undefined
+      setIsPro(!!status && PRO_STATUSES.has(status))
+    }
+    chrome.storage.onChanged.addListener(listener)
+    return () => chrome.storage.onChanged.removeListener(listener)
+  }, [])
+
+  const handleGetPro = useCallback(async () => {
+    setGetProBusy(true)
+    setGetProError(null)
+    const result = await openGetPro()
+    if (result.status === 'error') setGetProError(result.message)
+    setGetProBusy(false)
+  }, [])
 
   const load = useCallback(async () => {
     setPhase('loading')
@@ -200,6 +229,39 @@ export function ProfilePanel({ user, onSignOut, onClose }: Props) {
                 )
               })}
             </ul>
+          )}
+        </div>
+
+        {/* Billing */}
+        <div className="px-4 pb-2">
+          <p className="text-xs font-semibold text-faint uppercase tracking-wide mb-2">
+            Billing
+          </p>
+          {isPro ? (
+            <div className="w-full flex items-center gap-2 px-3 py-2 rounded-md border border-line text-sm font-medium text-text">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+              LinkVerse Pro is active
+            </div>
+          ) : (
+            <>
+              <button
+                onClick={handleGetPro}
+                disabled={getProBusy}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md border border-line text-sm font-medium text-text hover:bg-panel transition-colors disabled:opacity-50"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
+                  <line x1="1" y1="10" x2="23" y2="10" />
+                </svg>
+                {getProBusy ? 'Opening…' : 'Get Pro'}
+              </button>
+              <p className="text-[11px] text-faint mt-1.5">
+                Opens LinkVerse Pro checkout on the website, signed in as this account.
+              </p>
+              {getProError && <p className="text-[11px] text-danger mt-1.5">{getProError}</p>}
+            </>
           )}
         </div>
 

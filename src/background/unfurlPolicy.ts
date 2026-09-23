@@ -58,13 +58,16 @@ export function buildDnrRules(): chrome.declarativeNetRequest.Rule[] {
 }
 
 export async function installUnfurlRules(): Promise<void> {
-  // Remove existing dynamic rules first to avoid stale entries on SW restart
   const existing = await chrome.declarativeNetRequest.getDynamicRules()
-  const existingIds = existing.map(r => r.id)
   const newRules = buildDnrRules()
+  // Also remove the ids we're about to add: removals apply before additions
+  // within one atomic update, so a concurrent install (worker start racing
+  // onInstalled) working from the same stale snapshot can't hit
+  // "Rule with id N does not have a unique ID".
+  const removeRuleIds = [...new Set([...existing.map(r => r.id), ...newRules.map(r => r.id)])]
 
   await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: existingIds,
+    removeRuleIds,
     addRules: newRules,
   })
 }

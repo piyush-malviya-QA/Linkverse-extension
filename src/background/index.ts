@@ -3,10 +3,12 @@ import { extractMetaFromDom, DomMetadata } from './domExtractor'
 import { analyzeActiveTab, analyzeRemoteUrl } from './analyze'
 import {
   saveLink, listLinks, deleteLink, updateLink,
-  listCollections, createCollection, ensureDefaultCollections,
+  listCollections, createCollection,
   renameCollection, deleteCollection, renameTag, deleteTag,
 } from './db'
 import { setActiveStore, getActiveStore, openStore } from './ydoc'
+import { attachOutboxObserver } from './sync/outbox'
+import { runSync, getRetryDelayMs, refreshSubscriptionNow } from './sync/syncEngine'
 import type { SWMessage, SWResponse } from '../shared/messages'
 
 // The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
@@ -28,6 +30,16 @@ const userDbName = (userId: string) => `linkverse-u-${userId}`
 const USER_DATA_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'LIST_LINKS', 'LIST_COLLECTIONS', 'DELETE_LINK', 'UPDATE_LINK',
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION', 'RENAME_TAG', 'DELETE_TAG',
+])
+
+// Messages that mutate the local store and enqueue outbox entries. After these
+// we kick an immediate syncActiveUser() so the change is pushed to Supabase
+// right away — cross-device recipients (the mobile app's Realtime channel) get
+// it within ~1s instead of waiting up to 10 minutes for the alarm/popup cycle.
+const MUTATING_TYPES = new Set<SWMessage['type']>([
+  'SAVE_LINK', 'DELETE_LINK', 'UPDATE_LINK',
+  'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION',
+  'RENAME_TAG', 'DELETE_TAG',
 ])
 
 let activeUserId: string | null = null
@@ -79,14 +91,12 @@ function ensureUserStore(explicitUserId?: string): Promise<boolean> {
     if (activeUserId === userId) return true
 
     await setActiveStore(userDbName(userId))
+    // Capture local edits from here on: the store has loaded from IndexedDB
+    // (so its initial contents aren't mistaken for edits), and the legacy
+    // claim below must be queued for upload like any other local write.
+    // Starter collections are seeded by the sync engine after the first pull.
+    attachOutboxObserver(getActiveStore(), userId)
     await claimLegacyIfNeeded()
-
-    const seededKey = `lv_seeded_${userId}`
-    const seeded = (await chrome.storage.local.get(seededKey))[seededKey]
-    if (!seeded) {
-      await ensureDefaultCollections()
-      await chrome.storage.local.set({ [seededKey]: true })
-    }
     // Mark active only after claim/seed succeed, so a failure retries cleanly.
     activeUserId = userId
     return true
@@ -94,10 +104,18 @@ function ensureUserStore(explicitUserId?: string): Promise<boolean> {
   return ensureChain
 }
 
+/** Activate the stored user's store (if any) and run one sync cycle. */
+async function syncActiveUser(): Promise<{ ok: boolean; reason?: string }> {
+  const ready = await ensureUserStore()
+  if (!ready) return { ok: false, reason: 'not-signed-in' }
+  const userId = activeUserId
+  if (!userId) return { ok: false, reason: 'not-signed-in' }
+  return runSync(userId)
+}
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
-chrome.runtime.onInstalled.addListener(async () => {
-  await installUnfurlRules()
+chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: 'save-link',
     title: 'Save to Linkverse',
@@ -105,15 +123,44 @@ chrome.runtime.onInstalled.addListener(async () => {
   })
 })
 
-// Re-establish on every worker restart. (Default collections are now seeded
-// per-user inside ensureUserStore, not globally.)
+// Runs on every worker start, which includes install and update, so
+// onInstalled doesn't repeat it.
 installUnfurlRules().catch(console.error)
+
+// ── Sync wake triggers ───────────────────────────────────────────────────────
+// MV3 service workers are ephemeral, so we can't hold a live Realtime socket.
+// Instead we sync via REST at wake points: worker startup, the popup opening
+// (SET_ACTIVE_USER / SYNC_NOW messages), and a periodic alarm.
+
+const SYNC_ALARM = 'lv-sync'
+
+// Worker (re)start: sync the stored user if signed in.
+syncActiveUser().catch(() => {})
+
+// Background catch-up for changes made on other devices. Local edits push
+// immediately (MUTATING_TYPES below) and the open popup syncs on its own
+// Realtime channel, so this only bounds staleness for a closed popup. After
+// failures it also honours the sync backoff.
+const SYNC_PERIOD_MINUTES = 5
+let lastTimerSyncAt = 0
+chrome.alarms.create(SYNC_ALARM, { periodInMinutes: SYNC_PERIOD_MINUTES })
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== SYNC_ALARM) return
+  if (Date.now() - lastTimerSyncAt < getRetryDelayMs()) return
+  lastTimerSyncAt = Date.now()
+  syncActiveUser().catch(() => {})
+})
 
 // ── Message routing ──────────────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   handleSwMessage(message as SWMessage)
-    .then(sendResponse)
+    .then((response) => {
+      sendResponse(response)
+      if (MUTATING_TYPES.has((message as SWMessage).type)) {
+        syncActiveUser().catch(() => {})
+      }
+    })
     .catch((err) => sendResponse({ type: 'ERROR', message: String(err) }))
   return true // async response
 })
@@ -121,7 +168,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   if (message.type === 'SET_ACTIVE_USER') {
     await ensureUserStore(message.userId)
+    // The popup follows this with SYNC_NOW, so no sync here. Refresh the
+    // cached plan status (rate-limited inside refreshSubscriptionNow).
+    refreshSubscriptionNow().catch(() => {})
     return { type: 'ACTIVE_USER_SET' }
+  }
+
+  if (message.type === 'SYNC_NOW') {
+    const result = await syncActiveUser()
+    return { type: 'SYNC_DONE', ok: result.ok, reason: result.reason }
   }
 
   if (USER_DATA_TYPES.has(message.type)) {

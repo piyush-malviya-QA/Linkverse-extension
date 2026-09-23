@@ -1,0 +1,168 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import vectors from './sync-vectors.json'
+
+// ── chrome.storage.local fake ────────────────────────────────────────────────
+const storage = new Map<string, unknown>()
+;(globalThis as unknown as { chrome: unknown }).chrome = {
+  storage: {
+    local: {
+      get: async (k: string | string[]) => {
+        const keys = Array.isArray(k) ? k : [k]
+        return Object.fromEntries(keys.filter((x) => storage.has(x)).map((x) => [x, storage.get(x)]))
+      },
+      set: async (o: Record<string, unknown>) => { for (const [k, v] of Object.entries(o)) storage.set(k, v) },
+      remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) storage.delete(x) },
+    },
+  },
+}
+
+// ── fake server behind the RPC transport (mirrors the sync_push/sync_pull SQL) ─
+interface Row { id: string; data: Record<string, unknown>; updated_at: string; deleted_at: string | null; edited_at: string }
+const server = {
+  links: new Map<string, Row>(),
+  collections: new Map<string, Row>(),
+  pushCalls: 0,
+  onPush: null as null | ((call: number) => void),
+}
+let tick = 0
+const stamp = () => new Date(Date.UTC(2026, 8, 23) + ++tick).toISOString()
+
+vi.mock('../restClient', () => ({
+  setDeviceIdHeader: () => {},
+  reportDeviceSynced: async () => {},
+  fetchSubscriptionStatus: async () => null,
+  syncPull: async (cursor: Record<'links' | 'collections', { ts: string; id: string }>, limit: number) => {
+    const page = (t: 'links' | 'collections') =>
+      [...server[t].values()]
+        .filter((r) => r.updated_at > cursor[t].ts || (r.updated_at === cursor[t].ts && r.id > cursor[t].id))
+        .sort((a, b) => (a.updated_at === b.updated_at ? (a.id < b.id ? -1 : 1) : a.updated_at < b.updated_at ? -1 : 1))
+        .slice(0, limit)
+        .map((r) => structuredClone(r))
+    return { links: page('links'), collections: page('collections'), limit, server_now: new Date().toISOString() }
+  },
+  syncPush: async (table: 'links' | 'collections', rows: Array<{ id: string; data: Record<string, unknown>; deleted_at: string | null; edited_at: string }>) => {
+    server.onPush?.(++server.pushCalls)
+    return rows.map((r) => {
+      const cur = server[table].get(r.id)
+      if (!cur || Date.parse(r.edited_at) > Date.parse(cur.edited_at)) {
+        server[table].set(r.id, { id: r.id, data: structuredClone(r.data), updated_at: stamp(), deleted_at: r.deleted_at, edited_at: r.edited_at })
+      }
+      return structuredClone(server[table].get(r.id)!)
+    })
+  },
+}))
+
+const contract = await import('../contract')
+const outbox = await import('../outbox')
+const { setActiveStore } = await import('../../ydoc')
+const engine = await import('../syncEngine')
+
+const link = (id: string, extra: Record<string, unknown> = {}) =>
+  ({ id, url: `https://${id}.test`, title: id, description: '', domain: `${id}.test`, status: 'ok' as const, createdAt: '2026-01-01T00:00:00.000Z', ...extra })
+
+describe('sync contract (shared vectors)', () => {
+  it.each(vectors.canonicalKey)('canonicalKey($in)', (v) => {
+    expect(contract.canonicalKey(v.in)).toBe(v.out)
+  })
+  it.each(vectors.dedupe)('planDedupe: $name', (v) => {
+    const groups = contract.planDedupe(v.links as unknown as import("../contract").DedupLink[])
+    if (v.survivor === null) return expect(groups).toHaveLength(0)
+    expect(groups[0].survivor.id).toBe(v.survivor)
+    expect(groups[0].losers.map((l) => l.id)).toEqual(v.losers)
+    expect(groups[0].changes).toEqual(v.changes)
+  })
+  it.each(vectors.remoteWins.map((v, i) => ({ ...v, i })))('remoteWins #$i', (v) => {
+    expect(contract.remoteWins(v.remote as never, v.local as never)).toBe(v.wins)
+  })
+  it.each(vectors.backoff)('backoff($failures)', (v) => {
+    expect(contract.backoffMs(v.failures, () => v.rand)).toBe(v.ms)
+  })
+})
+
+describe('outbox', () => {
+  beforeEach(() => storage.clear())
+
+  it('keeps an entry re-enqueued after the snapshot', async () => {
+    await outbox.enqueue('u', 'link', ['a', 'b'])
+    const snap = await outbox.getOutbox('u')
+    await outbox.enqueue('u', 'link', ['a'])
+    await outbox.removeFromOutbox('u', 'link', snap.link)
+    expect((await outbox.getOutbox('u')).link.map((e) => e.id)).toEqual(['a'])
+  })
+
+  it('reads the legacy array format', async () => {
+    storage.set('lv-outbox-u', { link: ['x'], collection: ['c'] })
+    const o = await outbox.getOutbox('u')
+    expect(o.link.map((e) => e.id)).toEqual(['x'])
+    expect(o.collection.map((e) => e.id)).toEqual(['c'])
+  })
+})
+
+describe('sync engine', () => {
+  let n = 0
+  async function freshUser() {
+    storage.clear()
+    server.links.clear()
+    server.collections.clear()
+    server.pushCalls = 0
+    server.onPush = null
+    const userId = `user-${++n}`
+    const store = await setActiveStore(`test-${userId}`)
+    outbox.attachOutboxObserver(store, userId)
+    return { userId, store }
+  }
+
+  it('pulls every row when more than a page shares one updated_at', async () => {
+    const { userId, store } = await freshUser()
+    const ts = '2026-09-23T00:00:00.000001+00:00'
+    for (let i = 0; i < 250; i++) {
+      const id = `t${String(i).padStart(3, '0')}`
+      server.links.set(id, { id, data: link(id), updated_at: ts, deleted_at: null, edited_at: ts })
+    }
+    server.collections.set('mine', { id: 'mine', data: { id: 'mine', name: 'Mine', createdAt: ts }, updated_at: ts, deleted_at: null, edited_at: ts })
+    const r = await engine.runSync(userId)
+    expect(r.ok).toBe(true)
+    expect(store.links.size).toBe(250)
+  })
+
+  it('seeds starter collections only into an empty account', async () => {
+    const { userId, store } = await freshUser()
+    await engine.runSync(userId)
+    expect([...store.collections.keys()].sort()).toEqual(contract.DEFAULT_COLLECTIONS.map((c) => c.id).sort())
+    expect(server.collections.size).toBe(4)
+    expect([...server.collections.values()].every((c) => c.edited_at === contract.EPOCH)).toBe(true)
+  })
+
+  it('keeps an edit made while its earlier version is being pushed', async () => {
+    const { userId, store } = await freshUser()
+    server.collections.set('mine', { id: 'mine', data: { id: 'mine', name: 'Mine', createdAt: '2026-01-01T00:00:00.000Z' }, updated_at: stamp(), deleted_at: null, edited_at: '2026-01-01T00:00:00.000Z' })
+    store.links.set('m1', { ...link('m1'), title: 'v1', updatedAt: '2026-09-20T00:00:00.000Z' })
+    server.onPush = (call) => {
+      if (call === 1) store.links.set('m1', { ...link('m1'), title: 'v2', updatedAt: '2026-09-20T00:05:00.000Z' })
+    }
+    await engine.runSync(userId)
+    expect(store.links.get('m1')?.title).toBe('v2')
+    server.onPush = null
+    await engine.runSync(userId)
+    expect(server.links.get('m1')?.data.title).toBe('v2')
+  })
+
+  it('an older edit uploaded later loses to a newer server edit', async () => {
+    const { userId, store } = await freshUser()
+    server.collections.set('mine', { id: 'mine', data: { id: 'mine', name: 'Mine', createdAt: '2026-01-01T00:00:00.000Z' }, updated_at: stamp(), deleted_at: null, edited_at: '2026-01-01T00:00:00.000Z' })
+    const newer = '2026-09-20T10:00:00.000Z'
+    server.links.set('w1', { id: 'w1', data: { ...link('w1'), title: 'phone' }, updated_at: stamp(), deleted_at: null, edited_at: newer })
+    store.links.set('w1', { ...link('w1'), title: 'extension', updatedAt: '2026-09-20T05:00:00.000Z' })
+    await engine.runSync(userId)
+    expect(server.links.get('w1')?.data.title).toBe('phone')
+    expect(store.links.get('w1')?.title).toBe('phone')
+  })
+
+  it('queues a call made during a cycle instead of dropping it', async () => {
+    const { userId } = await freshUser()
+    const first = engine.runSync(userId)
+    const second = await engine.runSync(userId)
+    expect(second).toEqual({ ok: true, reason: 'queued' })
+    await first
+  })
+})

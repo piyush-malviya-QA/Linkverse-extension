@@ -1,0 +1,81 @@
+{
+  "//": "Shared by the mobile app (test/sync-suite.ts) and the extension (src/background/sync/__tests__/contract.test.ts). Both must pass the same vectors; a copy lives at extension/src/background/sync/__tests__/sync-vectors.json and test/sync-contract-parity.ts fails if they differ.",
+  "canonicalKey": [
+    { "in": "https://www.Example.com/a/", "out": "example.com/a" },
+    { "in": "http://example.com/a", "out": "example.com/a" },
+    { "in": "example.com/a?b=2&a=1", "out": "example.com/a?a=1&b=2" },
+    { "in": "https://example.com/a?utm_source=x&id=7#frag", "out": "example.com/a?id=7" },
+    { "in": "https://example.com:443/", "out": "example.com" },
+    { "in": "https://example.com:8080/x", "out": "example.com:8080/x" },
+    { "in": "https://example.com//a//b/", "out": "example.com/a/b" },
+    { "in": "https://youtu.be/abc?si=tracker", "out": "youtu.be/abc" },
+    { "in": "  https://EXAMPLE.com  ", "out": "example.com" },
+    { "in": "mailto:someone@example.com", "out": "mailto:someone@example.com" }
+  ],
+  "dedupe": [
+    {
+      "name": "earliest createdAt survives regardless of richness",
+      "links": [
+        { "id": "b", "url": "https://a.test/x", "createdAt": "2026-01-02T00:00:00.000Z", "tags": ["t1"], "collectionId": "c1" },
+        { "id": "a", "url": "https://www.a.test/x/", "createdAt": "2026-01-01T00:00:00.000Z" }
+      ],
+      "survivor": "a",
+      "losers": ["b"],
+      "changes": { "tags": ["t1"], "collectionId": "c1" }
+    },
+    {
+      "name": "equal createdAt ties break on smallest id",
+      "links": [
+        { "id": "lv_2", "url": "https://a.test/y", "createdAt": "2026-01-01T00:00:00.000Z" },
+        { "id": "lv_1", "url": "http://a.test/y", "createdAt": "2026-01-01T00:00:00.000Z" }
+      ],
+      "survivor": "lv_1",
+      "losers": ["lv_2"],
+      "changes": {}
+    },
+    {
+      "name": "originalUrl links a short URL to its expansion",
+      "links": [
+        { "id": "s", "url": "https://t.co/abc", "createdAt": "2026-01-03T00:00:00.000Z" },
+        { "id": "l", "url": "https://blog.test/post", "originalUrl": "https://t.co/abc", "createdAt": "2026-01-04T00:00:00.000Z", "pinned": true }
+      ],
+      "survivor": "s",
+      "losers": ["l"],
+      "changes": { "pinned": true }
+    },
+    {
+      "name": "tombstoned rows never take part",
+      "links": [
+        { "id": "a", "url": "https://a.test/z", "createdAt": "2026-01-01T00:00:00.000Z", "deletedAt": "2026-02-01T00:00:00.000Z" },
+        { "id": "b", "url": "https://a.test/z", "createdAt": "2026-01-02T00:00:00.000Z" }
+      ],
+      "survivor": null,
+      "losers": [],
+      "changes": {}
+    },
+    {
+      "name": "reminder settings come from the first loser that has them",
+      "links": [
+        { "id": "a", "url": "https://r.test", "createdAt": "2026-01-01T00:00:00.000Z" },
+        { "id": "b", "url": "https://r.test", "createdAt": "2026-01-02T00:00:00.000Z", "resurfaceEnabled": true, "resurfaceIntervalIdx": 2, "nextResurfaceAt": "2026-03-01T00:00:00.000Z", "reminderChoice": "1week" }
+      ],
+      "survivor": "a",
+      "losers": ["b"],
+      "changes": { "resurfaceEnabled": true, "resurfaceIntervalIdx": 2, "nextResurfaceAt": "2026-03-01T00:00:00.000Z", "reminderChoice": "1week" }
+    }
+  ],
+  "remoteWins": [
+    { "remote": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-05T00:00:00.000Z" }, "local": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-04T00:00:00.000Z" }, "wins": true },
+    { "remote": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-03T00:00:00.000Z" }, "local": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-04T00:00:00.000Z" }, "wins": false },
+    { "remote": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-04T00:00:00.000Z" }, "local": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-04T00:00:00.000Z" }, "wins": true },
+    { "remote": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "editedAt": "2026-01-02T00:00:00.000Z", "updatedAt": "2026-09-01T00:00:00.000Z" }, "local": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-03T00:00:00.000Z" }, "wins": false },
+    { "remote": { "id": "x", "createdAt": "2026-01-01T00:00:00.000Z" }, "local": null, "wins": true }
+  ],
+  "backoff": [
+    { "failures": 0, "rand": 0.5, "ms": 0 },
+    { "failures": 1, "rand": 0, "ms": 15000 },
+    { "failures": 1, "rand": 1, "ms": 30000 },
+    { "failures": 3, "rand": 1, "ms": 120000 },
+    { "failures": 20, "rand": 1, "ms": 900000 }
+  ]
+}

@@ -13,7 +13,7 @@ type Mode = 'signin' | 'signup'
 
 // Where Supabase sends the email-confirmation link: the website's shared
 // landing page, the same one the mobile app and website signups use.
-const EMAIL_REDIRECT_TO = `${WEBSITE_URL}/auth/confirmed`
+const EMAIL_REDIRECT_TO = `${WEBSITE_URL}/linkverse/auth/confirmed`
 
 type Notice = { tone: 'error' | 'success'; message: string } | null
 

@@ -1,5 +1,7 @@
 import { getActiveStore } from './ydoc'
 import type { Link, Collection } from '../types/interfaces'
+import { nowIso as now } from './sync/clock'
+import { defaultCollectionRecords } from './sync/contract'
 
 // All CRUD operates on the currently-active per-user store. The service worker
 // activates the right store (via ensureUserStore) before invoking any of these.
@@ -8,8 +10,6 @@ async function store() {
   await s.whenReady
   return s
 }
-
-const now = () => new Date().toISOString()
 
 /**
  * Save a link. If url or originalUrl already exists (and isn't a soft-deleted
@@ -173,17 +173,15 @@ export async function deleteTag(name: string): Promise<number> {
   return changed
 }
 
-/** Seed 3 default collections if none exist. */
-export async function ensureDefaultCollections(): Promise<void> {
+/** Seed the shared starter collections into a store that has no collections
+ * at all. Called by the sync engine after the first successful pull. */
+export async function ensureDefaultCollections(): Promise<boolean> {
   const { collections } = await store()
-  if (collections.size > 0) return
-  const ts = now()
-  const defaults = [
-    { id: crypto.randomUUID(), name: 'Reading', color: '#5E6AD2', sortOrder: 0, createdAt: ts, updatedAt: ts },
-    { id: crypto.randomUUID(), name: 'Work', color: '#E5484D', sortOrder: 1, createdAt: ts, updatedAt: ts },
-    { id: crypto.randomUUID(), name: 'Personal', color: '#16A34A', sortOrder: 2, createdAt: ts, updatedAt: ts },
-  ]
-  for (const col of defaults) {
-    collections.set(col.id, col)
+  // Any row, tombstones included: an account that deleted every collection
+  // must not get the starters back.
+  if (collections.size > 0) return false
+  for (const d of defaultCollectionRecords()) {
+    collections.set(d.id, { id: d.id, name: d.name, color: d.color, sortOrder: d.sortOrder, createdAt: d.createdAt, updatedAt: d.editedAt })
   }
+  return true
 }

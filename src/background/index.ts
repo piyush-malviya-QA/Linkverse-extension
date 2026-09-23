@@ -3,12 +3,12 @@ import { extractMetaFromDom, DomMetadata } from './domExtractor'
 import { analyzeActiveTab, analyzeRemoteUrl } from './analyze'
 import {
   saveLink, listLinks, deleteLink, updateLink,
-  listCollections, createCollection, ensureDefaultCollections,
+  listCollections, createCollection,
   renameCollection, deleteCollection, renameTag, deleteTag,
 } from './db'
 import { setActiveStore, getActiveStore, openStore } from './ydoc'
 import { attachOutboxObserver } from './sync/outbox'
-import { runSync } from './sync/syncEngine'
+import { runSync, getRetryDelayMs, refreshSubscriptionNow } from './sync/syncEngine'
 import type { SWMessage, SWResponse } from '../shared/messages'
 
 // The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
@@ -91,17 +91,12 @@ function ensureUserStore(explicitUserId?: string): Promise<boolean> {
     if (activeUserId === userId) return true
 
     await setActiveStore(userDbName(userId))
-    await claimLegacyIfNeeded()
-
-    const seededKey = `lv_seeded_${userId}`
-    const seeded = (await chrome.storage.local.get(seededKey))[seededKey]
-    if (!seeded) {
-      await ensureDefaultCollections()
-      await chrome.storage.local.set({ [seededKey]: true })
-    }
-    // Start capturing local edits into the outbox now that the store is loaded
-    // from IndexedDB (so the bulk load isn't mistaken for local edits).
+    // Capture local edits from here on: the store has loaded from IndexedDB
+    // (so its initial contents aren't mistaken for edits), and the legacy
+    // claim below must be queued for upload like any other local write.
+    // Starter collections are seeded by the sync engine after the first pull.
     attachOutboxObserver(getActiveStore(), userId)
+    await claimLegacyIfNeeded()
     // Mark active only after claim/seed succeed, so a failure retries cleanly.
     activeUserId = userId
     return true
@@ -143,12 +138,18 @@ const SYNC_ALARM = 'lv-sync'
 // Worker (re)start: sync the stored user if signed in.
 syncActiveUser().catch(() => {})
 
-// 1 minute is the Chrome MV3 minimum. Since the ephemeral worker can't hold a
-// Realtime socket, this alarm is the only background catch-up for changes made
-// on other devices, so we run it as often as Chrome allows.
-chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 1 })
+// Background catch-up for changes made on other devices. Local edits push
+// immediately (MUTATING_TYPES below) and the open popup syncs on its own
+// Realtime channel, so this only bounds staleness for a closed popup. After
+// failures it also honours the sync backoff.
+const SYNC_PERIOD_MINUTES = 5
+let lastTimerSyncAt = 0
+chrome.alarms.create(SYNC_ALARM, { periodInMinutes: SYNC_PERIOD_MINUTES })
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === SYNC_ALARM) syncActiveUser().catch(() => {})
+  if (alarm.name !== SYNC_ALARM) return
+  if (Date.now() - lastTimerSyncAt < getRetryDelayMs()) return
+  lastTimerSyncAt = Date.now()
+  syncActiveUser().catch(() => {})
 })
 
 // ── Message routing ──────────────────────────────────────────────────────────
@@ -168,8 +169,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   if (message.type === 'SET_ACTIVE_USER') {
     await ensureUserStore(message.userId)
-    // Kick a sync on user activation (e.g. popup just signed in). Fire-and-forget.
+    // Popup opened or signed in: sync, and refresh the cached plan status.
     syncActiveUser().catch(() => {})
+    refreshSubscriptionNow().catch(() => {})
     return { type: 'ACTIVE_USER_SET' }
   }
 

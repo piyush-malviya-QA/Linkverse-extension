@@ -7,6 +7,7 @@
 // the new session back so the popup client stays consistent.
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY, AUTH_STORAGE_KEY } from '../../shared/supabaseConfig'
+import type { PullCursor } from './contract'
 
 interface StoredSession {
   access_token: string
@@ -46,15 +47,38 @@ async function refresh(session: StoredSession): Promise<StoredSession | null> {
   return next
 }
 
-/** Current valid access token, refreshing if it's within 30s of expiry. Null if signed out. */
+function isExpiring(s: StoredSession): boolean {
+  return !!s.expires_at && s.expires_at <= Math.floor(Date.now() / 1000) + 30
+}
+
+/**
+ * Current valid access token, refreshing if it's within 30s of expiry. Null if
+ * signed out. Refresh tokens are single-use, so the refresh runs under the
+ * same Web Lock supabase-js uses in the popup ("lock:<storageKey>", see
+ * shared/supabase.ts) and re-reads the session once inside it: if the popup
+ * refreshed first, we use its new session instead of spending the old token,
+ * which would revoke the session.
+ */
 async function getAccessToken(): Promise<string | null> {
-  let session = await readSession()
+  const session = await readSession()
   if (!session) return null
-  const now = Math.floor(Date.now() / 1000)
-  if (session.expires_at && session.expires_at <= now + 30) {
-    session = (await refresh(session)) ?? null
+  if (!isExpiring(session)) return session.access_token
+
+  const doRefresh = async (): Promise<string | null> => {
+    const current = await readSession()
+    if (!current) return null
+    if (!isExpiring(current)) return current.access_token
+    return (await refresh(current))?.access_token ?? null
   }
-  return session?.access_token ?? null
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks
+  if (!locks) return doRefresh()
+  return locks.request(`lock:${AUTH_STORAGE_KEY}`, doRefresh)
+}
+
+let deviceIdHeader: string | null = null
+/** Sent as x-device-id so server triggers can tell which device made a change. */
+export function setDeviceIdHeader(id: string | null): void {
+  deviceIdHeader = id
 }
 
 async function authHeaders(): Promise<Record<string, string> | null> {
@@ -64,60 +88,51 @@ async function authHeaders(): Promise<Record<string, string> | null> {
     apikey: SUPABASE_ANON_KEY,
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
+    ...(deviceIdHeader ? { 'x-device-id': deviceIdHeader } : {}),
   }
 }
 
-// Rows are plaintext JSON now (no client-side encryption). Privacy is enforced
-// by the database: row-level security scopes every row to its owner (auth.uid()).
+// Rows are plaintext JSON (no client-side encryption). Privacy is enforced by
+// the database: row-level security scopes every row to its owner (auth.uid()).
 export interface RemoteRow {
   id: string
   data: unknown
   updated_at: string
   deleted_at: string | null
+  edited_at?: string | null
 }
 
 export interface UploadRow {
   id: string
-  user_id: string
   data: unknown
   deleted_at: string | null
+  edited_at: string
 }
 
-const COLS = 'id,data,updated_at,deleted_at'
-
-/** Delta select: rows for this user with updated_at > cursor, ascending. */
-export async function selectChanges(
-  table: 'links' | 'collections',
-  userId: string,
-  cursor: string,
-  limit: number,
-): Promise<RemoteRow[]> {
-  const headers = await authHeaders()
-  if (!headers) throw new Error('Not signed in')
-  const q =
-    `${REST}/${table}` +
-    `?user_id=eq.${encodeURIComponent(userId)}` +
-    `&updated_at=gt.${encodeURIComponent(cursor)}` +
-    `&select=${COLS}&order=updated_at.asc&limit=${limit}`
-  const resp = await fetch(q, { headers })
-  if (!resp.ok) throw new Error(`select ${table} failed: ${resp.status} ${await resp.text()}`)
-  return (await resp.json()) as RemoteRow[]
+export interface PullPage {
+  links: RemoteRow[]
+  collections: RemoteRow[]
+  limit: number
+  server_now: string
 }
 
-/** Upsert rows (PK = user_id,id) and return the server representation (incl. updated_at). */
-export async function upsertRows(
-  table: 'links' | 'collections',
-  rows: UploadRow[],
-): Promise<RemoteRow[]> {
+async function rpc<T>(name: string, body: unknown): Promise<T> {
   const headers = await authHeaders()
   if (!headers) throw new Error('Not signed in')
-  const resp = await fetch(`${REST}/${table}?select=${COLS}`, {
-    method: 'POST',
-    headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=representation' },
-    body: JSON.stringify(rows),
-  })
-  if (!resp.ok) throw new Error(`upsert ${table} failed: ${resp.status} ${await resp.text()}`)
-  return (await resp.json()) as RemoteRow[]
+  const resp = await fetch(`${REST}/rpc/${name}`, { method: 'POST', headers, body: JSON.stringify(body) })
+  if (!resp.ok) throw new Error(`${name} failed: ${resp.status} ${await resp.text()}`)
+  return (await resp.json()) as T
+}
+
+/** One keyset page of both tables after the given cursors (sync_pull RPC). */
+export function syncPull(cursor: PullCursor, limit: number): Promise<PullPage> {
+  return rpc<PullPage>('sync_pull', { p_cursor: cursor, p_limit: limit })
+}
+
+/** LWW upsert on edited_at (sync_push RPC). Returns the server's current row
+ * for every id sent, whether ours won or not. */
+export function syncPush(table: 'links' | 'collections', rows: UploadRow[]): Promise<RemoteRow[]> {
+  return rpc<RemoteRow[]>('sync_push', { p_table: table, p_rows: rows })
 }
 
 /**

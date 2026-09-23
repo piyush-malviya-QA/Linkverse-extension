@@ -3,7 +3,7 @@ import { defineManifest } from '@crxjs/vite-plugin'
 export default defineManifest({
   manifest_version: 3,
   name: 'Linkverse',
-  version: '0.1.4',
+  version: '0.1.5',
   description: 'Save the current page to your Linkverse library in one click.',
   permissions: ['activeTab', 'contextMenus', 'storage', 'scripting', 'declarativeNetRequest', 'alarms'],
   // Supabase auth API origin — the popup calls it directly for sign in/up.

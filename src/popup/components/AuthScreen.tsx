@@ -3,13 +3,14 @@ import { Button } from './Button'
 import { Toast } from './Toast'
 import logo from '../assets/logo.png'
 import { supabase } from '../../shared/supabase'
+import { WEBSITE_URL } from '../../shared/supabaseConfig'
 import { validatePassword } from '../../utils/passwordStrength'
 
 type Mode = 'signin' | 'signup'
 
-// Where Supabase sends the email-confirmation link. Mirrors the mobile app —
-// the auth-callback edge function on the same project handles the redirect.
-const EMAIL_REDIRECT_TO = 'https://wiydzctrxqkwasmbouzt.supabase.co/functions/v1/auth-callback'
+// Where Supabase sends the email-confirmation link: the website's shared
+// landing page, the same one the mobile app and website signups use.
+const EMAIL_REDIRECT_TO = `${WEBSITE_URL}/auth/confirmed`
 
 function PwRule({ ok, label }: { ok: boolean; label: string }) {
   return (
@@ -120,6 +121,15 @@ export function AuthScreen() {
               autoComplete={isSignUp ? 'new-password' : 'current-password'}
               className={inputClass}
             />
+            {!isSignUp && (
+              <button
+                type="button"
+                onClick={() => chrome.tabs.create({ url: `${WEBSITE_URL}/reset-password` })}
+                className="block ml-auto mt-1.5 text-xs font-semibold text-accent hover:underline"
+              >
+                Forgot password?
+              </button>
+            )}
           </div>
 
           {isSignUp && (

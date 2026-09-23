@@ -4,3 +4,9 @@ dist/
 linkverse-extension-*.zip
 *.tmp
 vite.config.ts.timestamp-*.mjs
+
+# macOS
+.DS_Store
+
+# Unpacked release builds (the .zip is the artifact)
+linkverse-extension-*/

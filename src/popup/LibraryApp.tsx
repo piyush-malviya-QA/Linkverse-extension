@@ -38,7 +38,7 @@ const VIEW_ICONS: Record<View, React.ReactNode> = {
 const PAGE = 60
 const SIDEBAR_KEY = 'lv_sidebar'
 
-export function LibraryApp({ session, authLoading }: { session: Session; authLoading: boolean }) {
+export function LibraryApp({ session, authLoading }: { session: Session | null; authLoading: boolean }) {
   const ws = useWorkspace(session, authLoading)
   const { library, filters, patchFilters, visible, actions, prefs, setPrefs } = ws
   const layout = prefs.libraryLayout
@@ -310,6 +310,7 @@ export function LibraryApp({ session, authLoading }: { session: Session; authLoa
             onSettings={() => ws.openSettings()}
             onShortcuts={() => ws.setShortcutsOpen(true)}
             onSignOut={ws.signOut}
+            onSignIn={() => ws.openSettings('account')}
             trigger="row"
             align="start"
             side="top"

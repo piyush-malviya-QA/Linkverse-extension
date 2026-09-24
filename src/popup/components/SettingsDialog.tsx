@@ -10,7 +10,7 @@ import { SegmentedControl } from './ui/SegmentedControl'
 import { GeneralSettings } from './settings/GeneralSettings'
 import { CollectionsSettings } from './settings/CollectionsSettings'
 import { TagsSettings } from './settings/TagsSettings'
-import { AccountSettings } from './settings/AccountSettings'
+import { AccountSettings, SignedOutAccount } from './settings/AccountSettings'
 import { DataSettings } from './settings/DataSettings'
 
 export type SettingsTab = 'general' | 'collections' | 'tags' | 'account' | 'data'
@@ -20,7 +20,8 @@ interface Props {
   tab: SettingsTab
   onTab: (t: SettingsTab) => void
   onClose: () => void
-  user: User
+  /** Null when signed out. */
+  user: User | null
   library: Library
   prefs: Prefs
   setPrefs: (p: Partial<Prefs>) => void
@@ -60,7 +61,7 @@ export function SettingsDialog(props: Props) {
         {tab === 'general' && <GeneralSettings prefs={prefs} setPrefs={setPrefs} theme={theme} onTheme={onTheme} collections={library.collections} onCreateCollection={library.createCollection} />}
         {tab === 'collections' && <CollectionsSettings library={library} counts={counts} onNew={onNewCollection} />}
         {tab === 'tags' && <TagsSettings library={library} tags={tags} />}
-        {tab === 'account' && <AccountSettings user={user} onSignOut={onSignOut} />}
+        {tab === 'account' && (user ? <AccountSettings user={user} onSignOut={onSignOut} /> : <SignedOutAccount />)}
         {tab === 'data' && <DataSettings library={library} />}
       </div>
     </Dialog>

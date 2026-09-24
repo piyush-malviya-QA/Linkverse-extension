@@ -96,8 +96,10 @@ vi.mock('../restClient', () => ({
 
 const contract = await import('../contract')
 const outbox = await import('../outbox')
-const { setActiveStore } = await import('../../ydoc')
+const { setActiveStore, getActiveStore } = await import('../../ydoc')
 const engine = await import('../syncEngine')
+const db = await import('../../db')
+const active = await import('../../activeStore')
 
 const link = (id: string, extra: Record<string, unknown> = {}) =>
   ({ id, url: `https://${id}.test`, title: id, description: '', domain: `${id}.test`, status: 'ok' as const, createdAt: '2026-01-01T00:00:00.000Z', ...extra })
@@ -277,5 +279,142 @@ describe('sync engine', () => {
     expect(store.links.get('s2')?.title).toBe('local, newer')
     expect(server.links.size).toBe(0)
     expect(server.log.some((l) => l === 'sync_push' || l === 'heartbeat')).toBe(false)
+  })
+})
+
+describe('signed-out local mode', () => {
+  let n = 0
+  function resetServer() {
+    storage.clear()
+    server.links.clear()
+    server.collections.clear()
+    server.pushCalls = 0
+    server.onPush = null
+    server.access = { entitled: false, consented: false }
+    server.log = []
+  }
+  /** A fresh install: nobody signed in, empty local store. */
+  async function signedOut() {
+    resetServer()
+    expect(await active.ensureStore()).toBeNull()
+    const local = getActiveStore()
+    local.links.clear()
+    local.collections.clear()
+    return local
+  }
+  const outboxKeys = () => [...storage.keys()].filter((k) => k.startsWith('lv-outbox-'))
+  const ids = (xs: { id: string }[]) => xs.map((x) => x.id).sort()
+
+  it('saves, lists, edits and deletes without an account', async () => {
+    const local = await signedOut()
+    expect(local.dbName).toBe(active.LOCAL_DB)
+    await db.saveLink(link('l1'), ['read-later'])
+    await db.saveLink(link('l2'), [])
+    const col = await db.createCollection('Reading')
+    expect(ids(await db.listLinks())).toEqual(['l1', 'l2'])
+    await db.patchLink('l1', { title: 'edited', collectionId: col.id })
+    expect((await db.listLinks()).find((l) => l.id === 'l1')).toMatchObject({ title: 'edited', collectionId: col.id })
+    expect(await db.deleteLink('l2')).toBe(true)
+    expect(ids(await db.listLinks())).toEqual(['l1'])
+    expect(ids(await db.listCollections())).toEqual([col.id])
+    // Nothing is queued for upload and no request is made.
+    expect(outboxKeys()).toEqual([])
+    expect(server.log).toEqual([])
+  })
+
+  it('never makes a sync request while signed out', async () => {
+    await signedOut()
+    await db.saveLink(link('s1'), [])
+    expect(await active.syncActiveUser()).toEqual({ ok: false, reason: 'not-signed-in' })
+    expect(await active.syncActiveUser(0)).toEqual({ ok: false, reason: 'not-signed-in' })
+    expect(await active.activeUser()).toBeNull()
+    expect(server.log).toEqual([])
+    expect(server.links.size).toBe(0)
+  })
+
+  it('signing in merges local links into the account and empties the local store', async () => {
+    await signedOut()
+    await db.saveLink(link('a'), ['x'])
+    await db.saveLink(link('b'), [])
+    await db.saveLink(link('gone'), [])
+    await db.deleteLink('gone')
+    const reading = await db.createCollection('Reading')
+    await db.saveLink(link('c', { collectionId: reading.id }), [])
+    const fresh = await db.createCollection('Fresh')
+    await db.saveLink(link('d', { collectionId: fresh.id }), [])
+
+    // The account already has b's URL and a collection with the same name.
+    const userId = `local-user-${++n}`
+    const account = await setActiveStore(active.userDbName(userId))
+    account.links.set('dup', link('dup', { url: 'https://b.test' }))
+    account.collections.set('uc', { id: 'uc', name: 'reading ', createdAt: '2026-01-01T00:00:00.000Z' })
+
+    storage.set('lv_active_user', userId)
+    expect(await active.ensureStore()).toBe(userId)
+    const store = getActiveStore()
+    expect(store.dbName).toBe(active.userDbName(userId))
+    expect(ids(await db.listLinks())).toEqual(['a', 'c', 'd', 'dup'])
+    expect(store.links.get('a')?.tags).toEqual(['x'])
+    expect(store.links.has('gone')).toBe(false)
+    // Same-name collection folded into the account's; a new one is added.
+    expect(store.collections.has(reading.id)).toBe(false)
+    expect(store.links.get('c')?.collectionId).toBe('uc')
+    expect(store.collections.get(fresh.id)?.name).toBe('Fresh')
+    expect(store.links.get('d')?.collectionId).toBe(fresh.id)
+
+    // Merged rows are queued for upload like any local edit.
+    const queued = await outbox.getOutbox(userId)
+    expect(ids(queued.link)).toEqual(['a', 'c', 'd'])
+    expect(ids(queued.collection)).toEqual([fresh.id])
+
+    // The local store is empty afterwards, so the links can't reappear
+    // signed out or be merged into a second account.
+    await active.ensureStore(null)
+    expect(await db.listLinks()).toEqual([])
+    expect(getActiveStore().links.size).toBe(0)
+  })
+
+  it('Free: merged links stay on this device; Pro with consent uploads them', async () => {
+    await signedOut()
+    await db.saveLink(link('m1'), [])
+    const userId = `local-user-${++n}`
+    storage.set('lv_active_user', userId)
+    expect(await active.ensureStore()).toBe(userId)
+
+    expect(await active.syncActiveUser()).toEqual({ ok: false, reason: 'sync-off' })
+    expect(server.log).toEqual(['get_sync_access'])
+    expect(server.links.size).toBe(0)
+
+    server.access = { entitled: true, consented: true }
+    expect((await active.syncActiveUser(0)).ok).toBe(true)
+    expect(server.links.has('m1')).toBe(true)
+  })
+
+  it('signing out shows the local library; signing back in brings the account back', async () => {
+    await signedOut()
+    await db.saveLink(link('k1'), [])
+    const userId = `local-user-${++n}`
+    expect(await active.ensureStore(userId)).toBe(userId)
+    expect(ids(await db.listLinks())).toEqual(['k1'])
+
+    storage.delete('lv_active_user')
+    expect(await active.ensureStore()).toBeNull()
+    expect(await db.listLinks()).toEqual([])
+    await db.saveLink(link('k2'), [])
+
+    // Signing in again merges only what was saved while signed out.
+    expect(await active.ensureStore(userId)).toBe(userId)
+    expect(ids(await db.listLinks())).toEqual(['k1', 'k2'])
+  })
+
+  it('a second account does not inherit links already merged into the first', async () => {
+    await signedOut()
+    await db.saveLink(link('first'), [])
+    const alice = `local-user-${++n}`
+    const bob = `local-user-${++n}`
+    await active.ensureStore(alice)
+    await active.ensureStore(null)
+    await active.ensureStore(bob)
+    expect(await db.listLinks()).toEqual([])
   })
 })

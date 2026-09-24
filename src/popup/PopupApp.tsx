@@ -22,7 +22,7 @@ import { Kbd } from './components/ui/Kbd'
 
 const POPUP_VIEWS: View[] = ['all', 'unread', 'pinned', 'archived']
 
-export function PopupApp({ session, authLoading }: { session: Session; authLoading: boolean }) {
+export function PopupApp({ session, authLoading }: { session: Session | null; authLoading: boolean }) {
   const ws = useWorkspace(session, authLoading)
   const { library, filters, patchFilters, visible, actions, prefs } = ws
   const [focus, setFocus] = useState(-1)
@@ -106,6 +106,7 @@ export function PopupApp({ session, authLoading }: { session: Session; authLoadi
           onSettings={() => ws.openSettings()}
           onShortcuts={() => ws.setShortcutsOpen(true)}
           onSignOut={ws.signOut}
+          onSignIn={() => ws.openSettings('account')}
         />
       </header>
 

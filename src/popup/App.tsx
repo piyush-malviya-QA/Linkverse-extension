@@ -1,7 +1,6 @@
 import React from 'react'
 import { useAuth } from './hooks/useAuth'
 import { ToastProvider } from './components/ui/Toast'
-import { AuthScreen } from './components/AuthScreen'
 import { PopupApp } from './PopupApp'
 import { LibraryApp } from './LibraryApp'
 
@@ -18,13 +17,13 @@ export default function App() {
         <div className="flex items-center justify-center h-screen w-full bg-bg" aria-busy="true">
           <div className="w-6 h-6 rounded-full border-2 border-line-strong border-t-accent animate-spin" />
         </div>
-      ) : !session ? (
-        <AuthScreen wide={isLibrary} />
       ) : isLibrary ? (
-        // Keyed by user so switching accounts resets all per-user state.
-        <LibraryApp key={session.user.id} session={session} authLoading={loading} />
+        // Keyed by user so signing in, out, or switching accounts resets all
+        // per-library state. No account is needed: signed out, links are
+        // kept in this browser only.
+        <LibraryApp key={session?.user.id ?? 'local'} session={session} authLoading={loading} />
       ) : (
-        <PopupApp key={session.user.id} session={session} authLoading={loading} />
+        <PopupApp key={session?.user.id ?? 'local'} session={session} authLoading={loading} />
       )}
     </ToastProvider>
   )

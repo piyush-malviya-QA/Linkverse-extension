@@ -10,31 +10,24 @@ import {
 import type { AnalysisResult } from './analyze'
 import type { Link } from '../types/interfaces'
 import { BRAND_VIOLET } from '../styles/tokens'
-import { setActiveStore, getActiveStore, openStore } from './ydoc'
-import { attachOutboxObserver } from './sync/outbox'
+import { ensureStore, activeUser, syncActiveUser } from './activeStore'
 import {
-  runSync, getRetryDelayMs, refreshSubscriptionNow, refreshSubscriptionStatus,
-  enableSync, downloadAndDeleteCloudCopy,
+  getRetryDelayMs, refreshSubscriptionNow, enableSync, downloadAndDeleteCloudCopy,
 } from './sync/syncEngine'
-import { ensureSyncAccess } from './sync/access'
 import type { SWMessage, SWResponse } from '../shared/messages'
 
-// The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
-// the service worker. y-indexeddb flushes to IndexedDB, so the data survives
+// The Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in the
+// service worker. y-indexeddb flushes to IndexedDB, so the data survives
 // worker restarts. This worker handles all data CRUD plus the things that need
 // worker-only Chrome APIs (scripting, the context menu, the unfurl DNR rules).
 //
-// Data is scoped per signed-in user: each user gets their own IndexedDB store
-// (`linkverse-u-<userId>`). The popup writes the active user id to
-// chrome.storage.local['lv_active_user'] on auth changes; this worker reads it
-// to activate the right store before any CRUD, so different accounts never see
-// each other's links.
+// Signed out, CRUD runs against a device-local store; signed in, against the
+// user's own store (see ./activeStore). Sign-in is optional: it's only needed
+// for Pro sync.
 
-const LEGACY_DB = 'linkverse'
-const userDbName = (userId: string) => `linkverse-u-${userId}`
-
-// Message types that read/write per-user data and therefore require an active
-// user store. (ANALYZE_TAB / FETCH_IMAGE don't touch the store.)
+// Message types that read/write library data and therefore require the active
+// store (the user's, or the local one when signed out). (ANALYZE_TAB /
+// FETCH_IMAGE don't touch the store.)
 const USER_DATA_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'LIST_LINKS', 'LIST_COLLECTIONS', 'DELETE_LINK', 'UPDATE_LINK',
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION', 'RENAME_TAG', 'DELETE_TAG',
@@ -44,8 +37,8 @@ const USER_DATA_TYPES = new Set<SWMessage['type']>([
 
 // Messages that mutate the local store and enqueue outbox entries. After these
 // we kick an immediate syncActiveUser() so the change is pushed to Supabase
-// right away (Pro with storage consent only — on Free runSync is a no-op and
-// nothing leaves this browser) — cross-device recipients (the mobile app's Realtime channel) get
+// right away (Pro with storage consent only — signed out or on Free it's a
+// no-op and nothing leaves this browser) — cross-device recipients (the mobile app's Realtime channel) get
 // it within ~1s instead of waiting up to 10 minutes for the alarm/popup cycle.
 const MUTATING_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'DELETE_LINK', 'UPDATE_LINK',
@@ -60,86 +53,6 @@ const BADGE_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'DELETE_LINK', 'BULK_DELETE_LINKS', 'RESTORE_LINKS', 'IMPORT_LINKS', 'SYNC_NOW',
   'ENABLE_SYNC', 'DELETE_CLOUD_COPY',
 ])
-
-let activeUserId: string | null = null
-// Serialize store activations so concurrent messages (or CRUD racing a switch
-// right after a worker restart) don't run the claim/seed steps twice.
-let ensureChain: Promise<boolean> = Promise.resolve(false)
-
-async function getStoredUserId(): Promise<string | null> {
-  const { lv_active_user } = await chrome.storage.local.get('lv_active_user')
-  return (lv_active_user as string | undefined) ?? null
-}
-
-/**
- * The first user to authenticate after this feature shipped inherits all links
- * saved before per-user scoping existed (the legacy global `linkverse` store).
- * Runs once, guarded by chrome.storage['lv_legacy_claimed']; the legacy store is
- * copied into the now-active user store and then wiped so no one else gets it.
- */
-async function claimLegacyIfNeeded(): Promise<void> {
-  const { lv_legacy_claimed } = await chrome.storage.local.get('lv_legacy_claimed')
-  if (lv_legacy_claimed) return
-
-  const target = getActiveStore()
-  const legacy = openStore(LEGACY_DB)
-  await legacy.whenReady
-
-  for (const [id, link] of legacy.links.entries()) {
-    if (!target.links.has(id)) target.links.set(id, structuredClone(link))
-  }
-  for (const [id, col] of legacy.collections.entries()) {
-    if (!target.collections.has(id)) target.collections.set(id, structuredClone(col))
-  }
-
-  // Wipe the legacy database entirely so a second account can't inherit it.
-  try { await legacy.persistence.clearData() } catch { /* ignore */ }
-  try { legacy.doc.destroy() } catch { /* ignore */ }
-  await chrome.storage.local.set({ lv_legacy_claimed: true })
-}
-
-/**
- * Activate the store for the given (or stored) user, running the one-time legacy
- * claim and default-collection seeding the first time each user store is opened.
- * Returns false when there is no signed-in user.
- */
-function ensureUserStore(explicitUserId?: string): Promise<boolean> {
-  ensureChain = ensureChain.catch(() => false).then(async () => {
-    const userId = explicitUserId ?? await getStoredUserId()
-    if (!userId) return false
-    if (activeUserId === userId) return true
-
-    await setActiveStore(userDbName(userId))
-    // Capture local edits from here on: the store has loaded from IndexedDB
-    // (so its initial contents aren't mistaken for edits), and the legacy
-    // claim below must be queued for upload like any other local write.
-    // Starter collections are seeded by the sync engine after the first pull.
-    attachOutboxObserver(getActiveStore(), userId)
-    await claimLegacyIfNeeded()
-    // Mark active only after claim/seed succeed, so a failure retries cleanly.
-    activeUserId = userId
-    return true
-  })
-  return ensureChain
-}
-
-/**
- * Activate the stored user's store (if any) and run one sync cycle. runSync
- * does nothing unless the account is Pro and has accepted the storage notice.
- * `accessMaxAgeMs` re-checks that first when the cached answer is older.
- */
-async function syncActiveUser(accessMaxAgeMs?: number): Promise<{ ok: boolean; reason?: string }> {
-  const userId = await activeUser()
-  if (!userId) return { ok: false, reason: 'not-signed-in' }
-  refreshSubscriptionStatus().catch(() => {})
-  if (accessMaxAgeMs !== undefined) await ensureSyncAccess(userId, accessMaxAgeMs)
-  return runSync(userId)
-}
-
-async function activeUser(): Promise<string | null> {
-  const ready = await ensureUserStore()
-  return ready ? activeUserId : null
-}
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
@@ -169,7 +82,7 @@ installUnfurlRules().catch(console.error)
 
 const SYNC_ALARM = 'lv-sync'
 
-// Worker (re)start: sync the stored user if signed in.
+// Worker (re)start: sync the stored user if signed in (a no-op signed out).
 syncActiveUser().catch(() => {})
 
 // Background catch-up for changes made on other devices. Local edits push
@@ -204,10 +117,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   if (message.type === 'SET_ACTIVE_USER') {
-    await ensureUserStore(message.userId)
+    await ensureStore(message.userId)
     // The popup follows this with SYNC_NOW, so no sync here. Refresh the
-    // cached plan status (rate-limited inside refreshSubscriptionNow).
-    refreshSubscriptionNow().catch(() => {})
+    // cached plan status (rate-limited inside refreshSubscriptionNow);
+    // signed out there is no account to ask about.
+    if (message.userId) refreshSubscriptionNow().catch(() => {})
     return { type: 'ACTIVE_USER_SET' }
   }
 
@@ -241,8 +155,12 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   }
 
   if (USER_DATA_TYPES.has(message.type)) {
-    const ready = await ensureUserStore()
-    if (!ready) return { type: 'ERROR', message: 'Not signed in' }
+    // Signed out, this is the local store; no account is needed.
+    try {
+      await ensureStore()
+    } catch (err) {
+      return { type: 'ERROR', message: `Couldn’t open your library: ${String(err)}` }
+    }
   }
 
   switch (message.type) {
@@ -390,6 +308,11 @@ async function getPrefs(): Promise<{ defaultCollectionId?: string | null }> {
   return (lv_prefs as { defaultCollectionId?: string | null } | undefined) ?? {}
 }
 
+/** Activate the store for whoever is (or isn't) signed in; false on failure. */
+function storeReady(): Promise<boolean> {
+  return ensureStore().then(() => true, () => false)
+}
+
 function isSaveableUrl(url: string | undefined): url is string {
   return !!url && /^https?:\/\//i.test(url)
 }
@@ -403,7 +326,7 @@ chrome.action.setBadgeBackgroundColor({ color: BRAND_VIOLET }).catch(() => {})
 chrome.action.setBadgeTextColor({ color: '#FFFFFF' }).catch(() => {})
 
 async function refreshBadge(tabId: number, url: string | undefined): Promise<void> {
-  if (!isSaveableUrl(url) || !(await ensureUserStore())) {
+  if (!isSaveableUrl(url) || !(await storeReady())) {
     await chrome.action.setBadgeText({ tabId, text: '' })
     return
   }
@@ -436,7 +359,7 @@ chrome.commands.onCommand.addListener(async (command, commandTab) => {
   if (command !== 'quick-save') return
   const tab = commandTab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]
   if (!tab?.id) return
-  if (!isSaveableUrl(tab.url) || !(await ensureUserStore())) {
+  if (!isSaveableUrl(tab.url) || !(await storeReady())) {
     await flashBadge(tab.id, '!', tab.url)
     return
   }

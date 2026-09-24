@@ -80,7 +80,7 @@ export function WorkspaceDialogs({ ws, surface, extraCommands = [] }: { ws: Work
         onCollection={id => ws.patchFilters({ collectionId: id, view: 'all' })}
         onTag={t => ws.patchFilters({ tags: [t] })}
       />
-      <SyncConsentDialogs userId={ws.user.id} access={ws.sync.access} onChanged={library.reload} />
+      {ws.user && <SyncConsentDialogs userId={ws.user.id} access={ws.sync.access} onChanged={library.reload} />}
     </>
   )
 }

@@ -8,14 +8,15 @@ import { useToast } from '../components/ui/Toast'
 
 export type Phase = 'loading' | 'ready' | 'error'
 
-const CACHE_KEY = (uid: string) => `lv_cache_${uid}`
+const CACHE_KEY = (scope: string) => `lv_cache_${scope}`
 
 /**
- * The user's library plus every mutation the UI performs. Mutations are
+ * The active library (the signed-in user's, or the local one when signed out;
+ * `scope` names which, for the paint cache) plus every mutation the UI performs. Mutations are
  * optimistic: local state updates first, the service worker is asked second,
  * and a failure rolls back with an error toast. Deletes are undoable.
  */
-export function useLibrary(userId: string | null) {
+export function useLibrary(scope: string) {
   const [links, setLinks] = useState<Link[]>([])
   const [collections, setCollections] = useState<Collection[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
@@ -27,23 +28,18 @@ export function useLibrary(userId: string | null) {
 
   // Paint instantly from the last session's list; the real load replaces it.
   useEffect(() => {
-    if (!userId) return
-    chrome.storage.session?.get(CACHE_KEY(userId)).then((res) => {
-      const cached = res[CACHE_KEY(userId)] as { links: Link[]; collections: Collection[] } | undefined
+    chrome.storage.session?.get(CACHE_KEY(scope)).then((res) => {
+      const cached = res[CACHE_KEY(scope)] as { links: Link[]; collections: Collection[] } | undefined
       if (cached && loadSeq.current === 0) {
         setLinks(cached.links)
         setCollections(cached.collections)
         setPhase('ready')
       }
     }).catch(() => {})
-  }, [userId])
+  }, [scope])
 
   const reload = useCallback(async () => {
     const seq = ++loadSeq.current
-    if (!userId) {
-      setLinks([]); setCollections([]); setPhase('ready')
-      return
-    }
     try {
       const [l, c] = await Promise.all([
         request({ type: 'LIST_LINKS' }, 'LINKS_RESULT'),
@@ -54,13 +50,13 @@ export function useLibrary(userId: string | null) {
       setCollections(c.collections)
       setPhase('ready')
       setError(null)
-      chrome.storage.session?.set({ [CACHE_KEY(userId)]: { links: l.links.slice(0, 300), collections: c.collections } }).catch(() => {})
+      chrome.storage.session?.set({ [CACHE_KEY(scope)]: { links: l.links.slice(0, 300), collections: c.collections } }).catch(() => {})
     } catch (err) {
       if (seq !== loadSeq.current) return
       setError(toErrorMessage(err))
       setPhase(p => (p === 'ready' ? p : 'error'))
     }
-  }, [userId])
+  }, [scope])
 
   const replaceLinks = (updated: Link[]) => {
     const byId = new Map(updated.map(l => [l.id, l]))

@@ -1,7 +1,9 @@
 import { test, assert, summary } from './helpers'
 
-// Minimal chrome shim — must come before unfurlPolicy import
+// Minimal chrome shim — must come before unfurlPolicy import. Added to the
+// existing global (chromeFake.ts's storage) rather than replacing it.
 ;(globalThis as any).chrome = {
+  ...(globalThis as any).chrome,
   declarativeNetRequest: {
     RuleActionType: { MODIFY_HEADERS: 'modifyHeaders' },
     HeaderOperation: { SET: 'set' },

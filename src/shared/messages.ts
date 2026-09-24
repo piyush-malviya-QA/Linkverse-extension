@@ -74,7 +74,8 @@ export interface DeleteTagMessage {
 
 export interface SetActiveUserMessage {
   type: 'SET_ACTIVE_USER'
-  userId: string
+  /** Null when signed out: the worker switches to the local store. */
+  userId: string | null
 }
 
 export interface SyncNowMessage {

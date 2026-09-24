@@ -12,10 +12,11 @@ import {
 import type { SettingsTab } from '../components/SettingsDialog'
 import { getThemePref, setThemePref, watchTheme, type ThemePref } from '../../shared/theme'
 
-/** Everything the popup and the full-page library share. */
-export function useWorkspace(session: Session, authLoading: boolean) {
-  const userId = session.user.id
-  const library = useLibrary(userId)
+/** Everything the popup and the full-page library share. `session` is null
+ * when signed out: the library is then the local store on this device. */
+export function useWorkspace(session: Session | null, authLoading: boolean) {
+  const userId = session?.user.id ?? null
+  const library = useLibrary(userId ?? 'local')
   const sync = useSync(userId, authLoading, library.reload)
   const [prefs, setPrefs] = usePrefs()
   const [theme, setTheme] = useState<ThemePref>(getThemePref)
@@ -60,7 +61,7 @@ export function useWorkspace(session: Session, authLoading: boolean) {
   }, [])
 
   return {
-    session, user: session.user, library, sync, prefs, setPrefs, theme, changeTheme,
+    session, user: session?.user ?? null, library, sync, prefs, setPrefs, theme, changeTheme,
     filters, patchFilters, resetFilters, visible, counts, colCounts, tags, tagNames, domains,
     editing: editingLive, setEditing,
     settings, setSettings, openSettings,

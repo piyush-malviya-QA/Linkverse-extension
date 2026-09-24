@@ -10,6 +10,7 @@ import { Avatar } from '../ui/Avatar'
 import { Button } from '../ui/Button'
 import { Skeleton } from '../ui/Skeleton'
 import { displayName } from '../AccountMenu'
+import { AuthForm } from '../AuthForm'
 import { relativeTime } from '../../lib/format'
 
 const PRO_STATUSES = new Set(['active', 'trialing'])
@@ -276,9 +277,44 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
         )}
       </section>}
 
-      <Button variant="secondary" icon={<LogOut size={14} />} onClick={onSignOut} className="!text-danger">
-        Sign out of this browser
-      </Button>
+      <div className="flex flex-col gap-1.5">
+        <Button variant="secondary" icon={<LogOut size={14} />} onClick={onSignOut} className="!text-danger">
+          Sign out of this browser
+        </Button>
+        <p className="text-2xs text-ink-3 text-center">Your account’s links stay in this browser and come back when you sign in again.</p>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Account tab when signed out. No account is needed: links are kept in this
+ * browser only. Signing in is how you get Pro; links saved here move into
+ * the account when you sign in.
+ */
+export function SignedOutAccount() {
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex items-start gap-3 p-3 rounded-md bg-surface border border-line">
+        <HardDrive size={18} className="text-ink-3 shrink-0 mt-0.5" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-ink">You’re not signed in</p>
+          <p className="text-2xs text-ink-3 mt-0.5">
+            Your links are saved in this browser only. Nothing is uploaded and no account is needed.
+          </p>
+        </div>
+      </div>
+
+      <section>
+        <h3 className="text-2xs font-semibold uppercase tracking-wider text-ink-3 mb-2">Sign in to get Pro</h3>
+        <div className="p-3 rounded-md border border-line bg-surface">
+          <p className="text-2xs text-ink-3 mb-3">
+            Pro syncs your links across your devices and the web library. Links you’ve saved here move into your
+            account when you sign in; on Free they still stay in this browser.
+          </p>
+          <AuthForm />
+        </div>
+      </section>
     </div>
   )
 }

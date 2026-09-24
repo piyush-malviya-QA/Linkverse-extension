@@ -7,8 +7,9 @@ import { useSyncAccess } from './useSyncAccess'
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'off'
 
 /**
- * Scopes the service worker to the signed-in user, syncs, and keeps the view
- * live while the page is open. `reload` is called whenever local data may have
+ * Scopes the service worker to the signed-in user (or, with no user, to the
+ * signed-out local store), syncs, and keeps the view live while the page is
+ * open. `reload` is called whenever local data may have
  * changed (store activated, sync finished, remote change arrived).
  *
  * Sync itself is Pro-only: the worker's runSync does nothing on Free, and
@@ -47,21 +48,19 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
     }
   }, [])
 
-  // Activate the per-user store, then load that user's data.
+  // Activate the user's store (or the local one when signed out), then load
+  // its data. On sign-in the worker first merges links saved while signed out.
   useEffect(() => {
     if (authLoading) return
     let cancelled = false
     setStoreReady(false)
     ;(async () => {
-      if (userId) {
-        await chrome.storage.local.set({ lv_active_user: userId })
-        try {
-          await sendMessage({ type: 'SET_ACTIVE_USER', userId })
-        } catch {
-          // best-effort — CRUD handlers self-heal by reading lv_active_user
-        }
-      } else {
-        await chrome.storage.local.remove('lv_active_user')
+      if (userId) await chrome.storage.local.set({ lv_active_user: userId })
+      else await chrome.storage.local.remove('lv_active_user')
+      try {
+        await sendMessage({ type: 'SET_ACTIVE_USER', userId })
+      } catch {
+        // best-effort — CRUD handlers self-heal by reading lv_active_user
       }
       if (cancelled || !mounted.current) return
       setStoreReady(true)
@@ -71,7 +70,8 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
   }, [userId, authLoading])
 
   // Kick a sync once the store is active, then reload. On Free this only
-  // lets the worker re-check the plan (a read); nothing is sent.
+  // lets the worker re-check the plan (a read); nothing is sent. Signed out
+  // there is nothing to sync, so no request is made at all.
   useEffect(() => {
     if (!userId || !storeReady) return
     let cancelled = false

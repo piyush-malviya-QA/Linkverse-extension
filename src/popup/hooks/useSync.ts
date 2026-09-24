@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '../../shared/supabase'
 import { sendMessage } from '../lib/api'
+import { useSyncAccess } from './useSyncAccess'
 
-export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error'
+/** 'off': this account doesn't sync (Free, or Pro without storage consent). */
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'off'
 
 /**
  * Scopes the service worker to the signed-in user, syncs, and keeps the view
  * live while the page is open. `reload` is called whenever local data may have
  * changed (store activated, sync finished, remote change arrived).
+ *
+ * Sync itself is Pro-only: the worker's runSync does nothing on Free, and
+ * the live Realtime channel here is only opened for an account that syncs.
  *
  * Keyed on the user id, not the session object: the session is replaced on
  * every token refresh, which would otherwise re-activate the store, re-sync
@@ -20,6 +25,8 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
   const mounted = useRef(true)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
+  const access = useSyncAccess(userId)
+  const allowed = !!access && access.entitled && access.consented
 
   useEffect(() => () => { mounted.current = false }, [])
 
@@ -28,6 +35,10 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
     try {
       const resp = await sendMessage({ type: 'SYNC_NOW' })
       if (!mounted.current) return
+      if (resp.type === 'SYNC_DONE' && resp.reason === 'sync-off') {
+        setStatus('off')
+        return
+      }
       const ok = !(resp.type === 'SYNC_DONE' && !resp.ok)
       setStatus(ok ? 'synced' : 'error')
       if (ok) setLastSyncedAt(Date.now())
@@ -59,7 +70,8 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
     return () => { cancelled = true }
   }, [userId, authLoading])
 
-  // Kick a sync once the store is active, then reload.
+  // Kick a sync once the store is active, then reload. On Free this only
+  // lets the worker re-check the plan (a read); nothing is sent.
   useEffect(() => {
     if (!userId || !storeReady) return
     let cancelled = false
@@ -74,7 +86,7 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
   // this page can. On a remote change, ask the worker to sync (REST), then
   // reload. RLS scopes the stream to this user.
   useEffect(() => {
-    if (!userId) return
+    if (!userId || !allowed) return
     let timer: ReturnType<typeof setTimeout> | null = null
     const trigger = () => {
       if (timer) clearTimeout(timer)
@@ -92,12 +104,12 @@ export function useSync(userId: string | null, authLoading: boolean, reload: () 
       if (timer) clearTimeout(timer)
       supabase.removeChannel(channel)
     }
-  }, [userId, syncNow])
+  }, [userId, allowed, syncNow])
 
   const syncAndReload = useCallback(async () => {
     await syncNow()
     if (mounted.current) reloadRef.current()
   }, [syncNow])
 
-  return { status, lastSyncedAt, storeReady, syncNow: syncAndReload }
+  return { status: allowed ? status : 'off' as SyncStatus, lastSyncedAt, storeReady, syncNow: syncAndReload, access }
 }

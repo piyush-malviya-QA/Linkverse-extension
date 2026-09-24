@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { CreditCard, LogOut, MonitorSmartphone, Sparkles } from 'lucide-react'
+import { Cloud, CloudOff, CreditCard, HardDrive, LogOut, MonitorSmartphone, Sparkles, Trash2 } from 'lucide-react'
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '../../../shared/supabase'
 import { openGetPro } from '../../../shared/paddle'
-import { SUBSCRIPTION_STORAGE_KEY } from '../../../shared/supabaseConfig'
+import { SUBSCRIPTION_STORAGE_KEY, SYNC_NOTICE } from '../../../shared/supabaseConfig'
+import { useSyncAccess } from '../../hooks/useSyncAccess'
+import { CONSENT_DETAIL, deleteCloudCopy, enableSync, rememberPreCheckoutConsent } from '../SyncConsentDialogs'
 import { Avatar } from '../ui/Avatar'
 import { Button } from '../ui/Button'
 import { Skeleton } from '../ui/Skeleton'
@@ -69,6 +71,14 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
   const [proBusy, setProBusy] = useState(false)
   const [proError, setProError] = useState<string | null>(null)
   const [isPro, setIsPro] = useState(false)
+  const access = useSyncAccess(user.id)
+  const entitled = !!access?.entitled
+  const syncOn = entitled && !!access?.consented
+  // Inline confirmations: 'checkout' before Get Pro, 'enable' before turning
+  // sync on, 'delete' before deleting the server copy.
+  const [confirming, setConfirming] = useState<null | 'checkout' | 'enable' | 'delete'>(null)
+  const [syncBusy, setSyncBusy] = useState(false)
+  const [syncMsg, setSyncMsg] = useState<{ text: string; error?: boolean } | null>(null)
 
   useEffect(() => {
     chrome.storage.local.get(SUBSCRIPTION_STORAGE_KEY).then((res) => {
@@ -94,7 +104,8 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
     setPhase('ready')
   }, [])
 
-  useEffect(() => { load() }, [load])
+  // The device list is part of sync, so it's a Pro feature.
+  useEffect(() => { if (entitled) load() }, [load, entitled])
 
   const revoke = useCallback(async (id: string) => {
     setRevokingId(id)
@@ -104,12 +115,49 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
   }, [])
 
   const getPro = useCallback(async () => {
+    setConfirming(null)
     setProBusy(true)
     setProError(null)
+    // They saw the storage notice just now: counts as consent once Pro is active.
+    await rememberPreCheckoutConsent(user.id).catch(() => {})
     const result = await openGetPro()
     if (result.status === 'error') setProError(result.message)
     setProBusy(false)
+  }, [user.id])
+
+  const turnOnSync = useCallback(async () => {
+    setConfirming(null)
+    setSyncBusy(true)
+    setSyncMsg(null)
+    try {
+      await enableSync()
+    } catch {
+      setSyncMsg({ text: 'Couldn’t turn on sync. Check your connection and try again.', error: true })
+    } finally {
+      setSyncBusy(false)
+    }
   }, [])
+
+  const removeCloudCopy = useCallback(async () => {
+    setConfirming(null)
+    setSyncBusy(true)
+    setSyncMsg(null)
+    try {
+      await deleteCloudCopy()
+      setSyncMsg({ text: 'The copy on our servers has been deleted. Your links are still in this browser.' })
+    } catch {
+      setSyncMsg({ text: 'Couldn’t delete the server copy. Check your connection and try again.', error: true })
+    } finally {
+      setSyncBusy(false)
+    }
+  }, [])
+
+  const notice = (
+    <>
+      <p className="text-xs text-ink">{SYNC_NOTICE}</p>
+      <p className="text-2xs text-ink-3 mt-1.5">{CONSENT_DETAIL}</p>
+    </>
+  )
 
   return (
     <div className="flex flex-col gap-5">
@@ -133,14 +181,71 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
         ) : (
           <div className="p-3 rounded-md border border-line bg-surface">
             <p className="text-sm text-ink font-medium">Upgrade to Pro</p>
-            <p className="text-2xs text-ink-3 mt-0.5 mb-3">Opens checkout on the website, signed in as this account.</p>
-            <Button icon={<CreditCard size={14} />} loading={proBusy} onClick={getPro} block>Get Pro</Button>
+            <p className="text-2xs text-ink-3 mt-0.5 mb-3">
+              Sync your links across your devices and the web library. Checkout opens on the website, signed in as this account.
+            </p>
+            {confirming === 'checkout' ? (
+              <div className="flex flex-col gap-2">
+                {notice}
+                <div className="flex gap-2 mt-1">
+                  <Button variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
+                  <Button icon={<CreditCard size={14} />} loading={proBusy} onClick={getPro} block>Continue to checkout</Button>
+                </div>
+              </div>
+            ) : (
+              <Button icon={<CreditCard size={14} />} loading={proBusy} onClick={() => setConfirming('checkout')} block>Get Pro</Button>
+            )}
             {proError && <p className="text-2xs text-danger mt-2">{proError}</p>}
           </div>
         )}
       </section>
 
       <section>
+        <h3 className="text-2xs font-semibold uppercase tracking-wider text-ink-3 mb-2">Sync</h3>
+        <div className="flex flex-col gap-2 p-3 rounded-md border border-line bg-surface">
+          {syncOn ? (
+            <p className="flex items-start gap-2 text-xs text-ink"><Cloud size={14} className="text-ok shrink-0 mt-px" />
+              Sync is on. Your links are stored on our servers and synced across your devices.</p>
+          ) : entitled ? (
+            confirming === 'enable' ? (
+              <>
+                {notice}
+                <div className="flex gap-2 mt-1">
+                  <Button variant="ghost" onClick={() => setConfirming(null)}>Not now</Button>
+                  <Button loading={syncBusy} onClick={turnOnSync} block>Store on servers and sync</Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="flex items-start gap-2 text-xs text-ink"><CloudOff size={14} className="text-ink-3 shrink-0 mt-px" />
+                  Sync is off. Your links are only in this browser.</p>
+                <Button size="sm" loading={syncBusy} onClick={() => setConfirming('enable')}>Turn on sync</Button>
+              </>
+            )
+          ) : (
+            <p className="flex items-start gap-2 text-xs text-ink"><HardDrive size={14} className="text-ink-3 shrink-0 mt-px" />
+              On Free, your links stay in this browser and don’t sync. Sync is a Pro feature.</p>
+          )}
+          {access?.hasCloudData && (
+            confirming === 'delete' ? (
+              <div className="flex flex-col gap-2 pt-2 border-t border-line">
+                <p className="text-xs text-ink">This removes your links, collections and device list from our servers. Links in this browser are kept{syncOn ? ', and sync turns off until you turn it on again' : ''}.</p>
+                <div className="flex gap-2">
+                  <Button variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
+                  <Button variant="danger" loading={syncBusy} onClick={removeCloudCopy} block>Delete server copy</Button>
+                </div>
+              </div>
+            ) : (
+              <Button size="sm" variant="danger-ghost" icon={<Trash2 size={13} />} disabled={syncBusy} onClick={() => setConfirming('delete')}>
+                Delete server copy
+              </Button>
+            )
+          )}
+          {syncMsg && <p className={syncMsg.error ? 'text-2xs text-danger' : 'text-2xs text-ink-3'}>{syncMsg.text}</p>}
+        </div>
+      </section>
+
+      {entitled && <section>
         <h3 className="text-2xs font-semibold uppercase tracking-wider text-ink-3 mb-2">Signed-in devices</h3>
         {phase === 'loading' && <div className="flex flex-col gap-2"><Skeleton className="h-12 !rounded-md" /><Skeleton className="h-12 !rounded-md" /></div>}
         {phase === 'error' && <p className="text-xs text-ink-3">Couldn’t load sessions. <button className="text-accent-bright hover:underline" onClick={load}>Retry</button></p>}
@@ -169,7 +274,7 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
             })}
           </ul>
         )}
-      </section>
+      </section>}
 
       <Button variant="secondary" icon={<LogOut size={14} />} onClick={onSignOut} className="!text-danger">
         Sign out of this browser

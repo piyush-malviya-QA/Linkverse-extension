@@ -13,5 +13,19 @@ export const AUTH_STORAGE_KEY = 'sb-linkverse-auth'
 // popup (ProfilePanel) to show a "Pro" badge.
 export const SUBSCRIPTION_STORAGE_KEY = 'lv-subscription-status'
 
+// chrome.storage.local key holding whether the signed-in account may sync
+// ({ userId, entitled, consented, hasCloudData, checkedAt }). Written by the
+// service worker (background/sync/access.ts), read by the popup.
+export const SYNC_ACCESS_STORAGE_KEY = 'lv-sync-access'
+
+// Shown before checkout and before the first sync after upgrading. Sync never
+// starts until the user has accepted it (see background/sync/access.ts).
+export const SYNC_NOTICE =
+  'With Pro, your links are stored on our servers so they can sync across your devices. On Free they stay on this device only.'
+// Bump when the notice changes materially; stored with the consent.
+export const SYNC_NOTICE_VERSION = 1
+// Set when the user accepted the notice right before opening checkout.
+export const preCheckoutConsentKey = (userId: string) => `lv-sync-consent-ack-${userId}`
+
 // The website hosts the shared email-confirmation and password-reset pages.
 export const WEBSITE_URL = 'https://geassforge.com'

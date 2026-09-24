@@ -13,10 +13,14 @@
 //
 // Every rule that decides a winner or a dedup survivor comes from ./contract,
 // which is byte-identical to the mobile app's copy.
+//
+// Sync is Pro-only and needs the user's storage consent: runSync checks
+// ./access before touching the network and does nothing for a Free or
+// not-yet-consented account. The server enforces the same rule.
 
 import { getActiveStore } from '../ydoc'
 import { getDeviceId, getDeviceName } from '../../shared/deviceId'
-import { SUBSCRIPTION_STORAGE_KEY } from '../../shared/supabaseConfig'
+import { SUBSCRIPTION_STORAGE_KEY, SYNC_NOTICE_VERSION, preCheckoutConsentKey } from '../../shared/supabaseConfig'
 import { ensureDefaultCollections } from '../db'
 import {
   syncPull,
@@ -24,11 +28,16 @@ import {
   reportDeviceSynced,
   fetchSubscriptionStatus,
   setDeviceIdHeader,
+  acceptSyncConsent,
+  deleteMyCloudData,
+  selectOwnRows,
+  isSyncNotAllowedError,
   type RemoteRow,
   type UploadRow,
 } from './restClient'
 import { getOutbox, enqueue, removeFromOutbox, SYNC_ORIGIN, type Kind, type OutboxEntry } from './outbox'
 import { setClockSkewMs, nowIso } from './clock'
+import { ensureSyncAccess, getCachedSyncAccess, isAllowed, refreshSyncAccess, storeSyncAccess } from './access'
 import {
   SYNC_PAGE,
   advanceCursor,
@@ -89,23 +98,93 @@ export async function runSync(userId: string): Promise<{ ok: boolean; reason?: s
     return { ok: true, reason: 'queued' }
   }
   syncing = true
+  // Cleared here, not per iteration: a call that arrives while the access
+  // check below is in flight still gets its own cycle.
+  rerunRequested = false
   let result: { ok: boolean; reason?: string } = { ok: true }
   try {
-    do {
+    // The gate: no pull, push or heartbeat unless this account is Pro and
+    // has accepted the storage notice.
+    if (!isAllowed(await ensureSyncAccess(userId))) {
       rerunRequested = false
+      return SYNC_OFF
+    }
+    for (;;) {
       try {
         await runCycle(userId)
         consecutiveFailures = 0
         result = { ok: true }
       } catch (e) {
+        if (isSyncNotAllowedError(e)) {
+          // Pro lapsed or consent was withdrawn on another device.
+          await refreshSyncAccess(userId)
+          result = SYNC_OFF
+          break
+        }
         consecutiveFailures++
         result = { ok: false, reason: (e as Error).message }
         break
       }
-    } while (rerunRequested)
+      if (!rerunRequested) break
+      rerunRequested = false
+    }
   } finally {
     syncing = false
   }
+  return result
+}
+
+export const SYNC_OFF = { ok: false, reason: 'sync-off' } as const
+
+/**
+ * The user accepted the storage notice: record consent, then upload the whole
+ * local library (including links saved before upgrading) and pull everything
+ * the account already has.
+ */
+export async function enableSync(userId: string): Promise<{ ok: boolean; reason?: string }> {
+  const row = await acceptSyncConsent(SYNC_NOTICE_VERSION)
+  // Reset before publishing the new answer, so any sync it lets through
+  // already starts from scratch.
+  await resetSyncProgress(userId)
+  await storeSyncAccess(userId, row)
+  await chrome.storage.local.remove(preCheckoutConsentKey(userId))
+  return runSync(userId)
+}
+
+/**
+ * Forget what this browser has sent and seen, so the next sync re-queues every
+ * local record and re-pulls from the start. Used whenever sync is (re)enabled:
+ * the server copy may have been deleted while sync was off, and LWW makes
+ * re-sending unchanged rows a no-op.
+ */
+export async function resetSyncProgress(userId: string): Promise<void> {
+  recentEchoes.clear()
+  await chrome.storage.local.remove([migratedKey(userId), cursorKey(userId, 'links'), cursorKey(userId, 'collections')])
+}
+
+const DOWNLOAD_PAGE = 500
+
+/**
+ * Bring the server copy into this browser (LWW, so nothing newer here is
+ * overwritten), then delete everything this account has on our servers.
+ * Works on Free: reading and deleting your own rows is always allowed; only
+ * uploading needs Pro. Sync stays off afterwards until the user opts in again.
+ */
+export async function downloadAndDeleteCloudCopy(userId: string): Promise<{ links: number; collections: number }> {
+  if (syncing) throw new Error('A sync is in progress. Try again in a moment.')
+  let linksApplied = false
+  // Collections first: links reference them.
+  for (const table of ['collections', 'links'] as const) {
+    for (let offset = 0; ; offset += DOWNLOAD_PAGE) {
+      const rows = await selectOwnRows(table, offset, DOWNLOAD_PAGE)
+      if (applyRows(table, rows) && table === 'links') linksApplied = true
+      if (rows.length < DOWNLOAD_PAGE) break
+    }
+  }
+  if (linksApplied) dedupeLinks()
+  const result = await deleteMyCloudData()
+  await resetSyncProgress(userId)
+  await refreshSyncAccess(userId)
   return result
 }
 
@@ -127,9 +206,10 @@ async function runCycle(userId: string): Promise<void> {
     await chrome.storage.local.set({ [defaultsKey(userId)]: true })
   }
 
+  // Re-checked before the upload: consent can be withdrawn mid-cycle.
+  if (!isAllowed(await getCachedSyncAccess(userId))) return
   const pushed = await push(userId)
   await reportDeviceSyncedSafe(userId, pulled.rows + pushed > 0)
-  await refreshSubscriptionStatusSafe()
 }
 
 /** Heartbeat for the "which devices are caught up" view. Throttled; never throws. */
@@ -163,6 +243,11 @@ async function refreshSubscriptionStatusSafe(force = false): Promise<void> {
 
 export function refreshSubscriptionNow(): Promise<void> {
   return refreshSubscriptionStatusSafe(true)
+}
+
+/** Rate-limited plan-status refresh; runs whether or not the account syncs. */
+export function refreshSubscriptionStatus(): Promise<void> {
+  return refreshSubscriptionStatusSafe(false)
 }
 
 /**

@@ -81,6 +81,16 @@ export interface SyncNowMessage {
   type: 'SYNC_NOW'
 }
 
+/** The user accepted the storage notice: record consent and start syncing. */
+export interface EnableSyncMessage {
+  type: 'ENABLE_SYNC'
+}
+
+/** Download the server copy into this browser, then delete it from our servers. */
+export interface DeleteCloudCopyMessage {
+  type: 'DELETE_CLOUD_COPY'
+}
+
 export interface FindLinkByUrlMessage {
   type: 'FIND_LINK_BY_URL'
   url: string
@@ -139,6 +149,8 @@ export type SWMessage =
   | DeleteTagMessage
   | SetActiveUserMessage
   | SyncNowMessage
+  | EnableSyncMessage
+  | DeleteCloudCopyMessage
   | FindLinkByUrlMessage
   | PatchLinkMessage
   | BulkPatchLinksMessage
@@ -212,6 +224,12 @@ export interface SyncDoneResponse {
   reason?: string
 }
 
+export interface CloudCopyDeletedResponse {
+  type: 'CLOUD_COPY_DELETED'
+  links: number
+  collections: number
+}
+
 export interface ImageDataResponse {
   type: 'IMAGE_DATA'
   dataUrl: string | null
@@ -250,6 +268,7 @@ export type SWResponse =
   | TagUpdatedResponse
   | ActiveUserSetResponse
   | SyncDoneResponse
+  | CloudCopyDeletedResponse
   | ImageDataResponse
   | ErrorResponse
   | LinkLookupResponse

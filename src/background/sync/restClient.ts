@@ -149,6 +149,50 @@ export async function fetchSubscriptionStatus(): Promise<string | null> {
   return rows[0]?.subscription_status ?? null
 }
 
+// ── Sync access (Pro + storage consent) ─────────────────────────────────────
+// See supabase/migrations/20260924120000_pro_gated_sync.sql in the app repo.
+
+export interface SyncAccessRow {
+  entitled: boolean
+  consented: boolean
+  has_cloud_data: boolean
+}
+
+/** Whether this account may sync (a read). Null if signed out or unreachable. */
+export async function fetchSyncAccess(): Promise<SyncAccessRow | null> {
+  const headers = await authHeaders()
+  if (!headers) return null
+  const resp = await fetch(`${REST}/rpc/get_sync_access`, { method: 'POST', headers, body: '{}' })
+  if (!resp.ok) return null
+  return (await resp.json()) as SyncAccessRow
+}
+
+/** Record storage consent for the current Pro subscription. Throws if not Pro. */
+export function acceptSyncConsent(noticeVersion: number): Promise<SyncAccessRow> {
+  return rpc<SyncAccessRow>('accept_sync_consent', { p_notice_version: noticeVersion })
+}
+
+/** Delete everything this account has on our servers; withdraws consent. */
+export function deleteMyCloudData(): Promise<{ links: number; collections: number }> {
+  return rpc('delete_my_cloud_data', {})
+}
+
+/** One page of the caller's own rows (always readable, even on Free). */
+export async function selectOwnRows(table: 'links' | 'collections', offset: number, limit: number): Promise<RemoteRow[]> {
+  const headers = await authHeaders()
+  if (!headers) throw new Error('Not signed in')
+  const url = `${REST}/${table}?select=id,data,updated_at,deleted_at,edited_at&order=updated_at.asc,id.asc&offset=${offset}&limit=${limit}`
+  const resp = await fetch(url, { headers })
+  if (!resp.ok) throw new Error(`${table} read failed: ${resp.status} ${await resp.text()}`)
+  return (await resp.json()) as RemoteRow[]
+}
+
+/** Error thrown by rpc() when the server refuses because the account may not sync. */
+export function isSyncNotAllowedError(e: unknown): boolean {
+  // rpc() puts the PostgREST body (which carries the SQLSTATE) in the message.
+  return /42501|sync_not_allowed|row-level security/.test((e as Error)?.message ?? '')
+}
+
 /**
  * Heartbeat: upsert `{ user_id, device_id, last_synced_at: now }` into
  * `device_sync_state` (PK: user_id,device_id) so other devices — or the

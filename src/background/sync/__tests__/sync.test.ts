@@ -23,15 +23,55 @@ const server = {
   collections: new Map<string, Row>(),
   pushCalls: 0,
   onPush: null as null | ((call: number) => void),
+  // Mirrors 20260924120000_pro_gated_sync.sql: sync RPCs and writes need
+  // Pro + consent; reading and deleting your own rows is always allowed.
+  access: { entitled: true, consented: true },
+  /** Every call the engine made, in order. */
+  log: [] as string[],
 }
+const canSync = () => server.access.entitled && server.access.consented
+const denied = (name: string) => new Error(`${name} failed: 403 {"code":"42501","message":"sync_not_allowed"}`)
+const accessRow = () => ({
+  entitled: server.access.entitled,
+  consented: server.access.entitled && server.access.consented,
+  has_cloud_data: server.links.size + server.collections.size > 0,
+})
 let tick = 0
 const stamp = () => new Date(Date.UTC(2026, 8, 23) + ++tick).toISOString()
 
 vi.mock('../restClient', () => ({
   setDeviceIdHeader: () => {},
-  reportDeviceSynced: async () => {},
+  reportDeviceSynced: async () => {
+    server.log.push('heartbeat')
+    if (!canSync()) throw denied('device_sync_state')
+  },
   fetchSubscriptionStatus: async () => null,
+  fetchSyncAccess: async () => { server.log.push('get_sync_access'); return accessRow() },
+  acceptSyncConsent: async () => {
+    server.log.push('accept_sync_consent')
+    if (!server.access.entitled) throw denied('accept_sync_consent')
+    server.access.consented = true
+    return accessRow()
+  },
+  deleteMyCloudData: async () => {
+    server.log.push('delete_my_cloud_data')
+    const out = { links: server.links.size, collections: server.collections.size }
+    server.links.clear()
+    server.collections.clear()
+    server.access.consented = false
+    return out
+  },
+  selectOwnRows: async (t: 'links' | 'collections', offset: number, limit: number) => {
+    server.log.push(`select:${t}`)
+    return [...server[t].values()]
+      .sort((a, b) => (a.updated_at === b.updated_at ? (a.id < b.id ? -1 : 1) : a.updated_at < b.updated_at ? -1 : 1))
+      .slice(offset, offset + limit)
+      .map((r) => structuredClone(r))
+  },
+  isSyncNotAllowedError: (e: unknown) => /42501/.test((e as Error)?.message ?? ''),
   syncPull: async (cursor: Record<'links' | 'collections', { ts: string; id: string }>, limit: number) => {
+    server.log.push('sync_pull')
+    if (!canSync()) throw denied('sync_pull')
     const page = (t: 'links' | 'collections') =>
       [...server[t].values()]
         .filter((r) => r.updated_at > cursor[t].ts || (r.updated_at === cursor[t].ts && r.id > cursor[t].id))
@@ -41,6 +81,8 @@ vi.mock('../restClient', () => ({
     return { links: page('links'), collections: page('collections'), limit, server_now: new Date().toISOString() }
   },
   syncPush: async (table: 'links' | 'collections', rows: Array<{ id: string; data: Record<string, unknown>; deleted_at: string | null; edited_at: string }>) => {
+    server.log.push('sync_push')
+    if (!canSync()) throw denied('sync_push')
     server.onPush?.(++server.pushCalls)
     return rows.map((r) => {
       const cur = server[table].get(r.id)
@@ -106,6 +148,8 @@ describe('sync engine', () => {
     server.collections.clear()
     server.pushCalls = 0
     server.onPush = null
+    server.access = { entitled: true, consented: true }
+    server.log = []
     const userId = `user-${++n}`
     const store = await setActiveStore(`test-${userId}`)
     outbox.attachOutboxObserver(store, userId)
@@ -164,5 +208,74 @@ describe('sync engine', () => {
     const second = await engine.runSync(userId)
     expect(second).toEqual({ ok: true, reason: 'queued' })
     await first
+  })
+
+  it('Free: makes no sync requests and uploads nothing', async () => {
+    const { userId, store } = await freshUser()
+    server.access = { entitled: false, consented: false }
+    store.links.set('f1', { ...link('f1'), updatedAt: '2026-09-24T00:00:00.000Z' })
+    const r = await engine.runSync(userId)
+    expect(r).toEqual({ ok: false, reason: 'sync-off' })
+    expect(server.log).toEqual(['get_sync_access'])
+    await engine.runSync(userId)
+    expect(server.log).toEqual(['get_sync_access']) // cached "no" is reused
+    expect(server.links.size).toBe(0)
+    expect(store.links.has('f1')).toBe(true)
+  })
+
+  it('Pro without consent: no pull, push or heartbeat', async () => {
+    const { userId } = await freshUser()
+    server.access = { entitled: true, consented: false }
+    expect(await engine.runSync(userId)).toEqual({ ok: false, reason: 'sync-off' })
+    expect(server.log.filter((l) => l !== 'get_sync_access')).toEqual([])
+  })
+
+  it('consent uploads the library saved before upgrading', async () => {
+    const { userId, store } = await freshUser()
+    server.access = { entitled: true, consented: false }
+    store.links.set('p1', { ...link('p1'), updatedAt: '2026-09-24T00:00:00.000Z' })
+    await engine.runSync(userId)
+    expect(server.links.size).toBe(0)
+    const r = await engine.enableSync(userId)
+    expect(r.ok).toBe(true)
+    expect(server.links.has('p1')).toBe(true)
+  })
+
+  it('re-enabling after the server copy was deleted re-uploads everything', async () => {
+    const { userId, store } = await freshUser()
+    store.links.set('a1', { ...link('a1'), updatedAt: '2026-09-24T00:00:00.000Z' })
+    await engine.runSync(userId)
+    expect(server.links.has('a1')).toBe(true)
+    await engine.downloadAndDeleteCloudCopy(userId)
+    expect(server.links.size).toBe(0)
+    expect(await engine.runSync(userId)).toEqual({ ok: false, reason: 'sync-off' })
+    await engine.enableSync(userId)
+    expect(server.links.has('a1')).toBe(true)
+  })
+
+  it('a lapse caught by the server turns sync off', async () => {
+    const { userId, store } = await freshUser()
+    await engine.runSync(userId)
+    server.access = { entitled: false, consented: false }
+    store.links.set('x1', { ...link('x1'), updatedAt: '2026-09-24T00:00:00.000Z' })
+    expect(await engine.runSync(userId)).toEqual({ ok: false, reason: 'sync-off' })
+    expect(server.links.has('x1')).toBe(false)
+    const before = server.log.length
+    await engine.runSync(userId)
+    expect(server.log.slice(before)).toEqual([]) // refreshed "no" is cached
+  })
+
+  it('leaving Pro: downloads the server copy, then deletes it', async () => {
+    const { userId, store } = await freshUser()
+    server.access = { entitled: false, consented: false }
+    server.links.set('s1', { id: 's1', data: link('s1', { title: 'only on server' }), updated_at: stamp(), deleted_at: null, edited_at: '2026-09-20T00:00:00.000Z' })
+    server.links.set('s2', { id: 's2', data: link('s2', { title: 'server, older' }), updated_at: stamp(), deleted_at: null, edited_at: '2026-09-01T00:00:00.000Z' })
+    store.links.set('s2', { ...link('s2'), title: 'local, newer', updatedAt: '2026-09-22T00:00:00.000Z' })
+    const res = await engine.downloadAndDeleteCloudCopy(userId)
+    expect(res.links).toBe(2)
+    expect(store.links.get('s1')?.title).toBe('only on server')
+    expect(store.links.get('s2')?.title).toBe('local, newer')
+    expect(server.links.size).toBe(0)
+    expect(server.log.some((l) => l === 'sync_push' || l === 'heartbeat')).toBe(false)
   })
 })

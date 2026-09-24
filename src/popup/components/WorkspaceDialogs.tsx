@@ -8,6 +8,7 @@ import { ShortcutsDialog, MOD } from './ShortcutsDialog'
 import { CommandPalette, type Command } from './CommandPalette'
 import { resolveTheme } from '../../shared/theme'
 import { openLibraryPage } from '../lib/api'
+import { SyncConsentDialogs } from './SyncConsentDialogs'
 
 /** Dialogs shared by the popup and the library page. */
 export function WorkspaceDialogs({ ws, surface, extraCommands = [] }: { ws: Workspace; surface: 'popup' | 'library'; extraCommands?: Command[] }) {
@@ -20,7 +21,9 @@ export function WorkspaceDialogs({ ws, surface, extraCommands = [] }: { ws: Work
       ...extraCommands,
       { id: 'new-collection', label: 'New collection', icon: <FolderPlus size={15} />, run: () => ws.openNewCollection(), keywords: 'create folder' },
       { id: 'theme', label: dark ? 'Switch to light theme' : 'Switch to dark theme', icon: dark ? <Sun size={15} /> : <Moon size={15} />, run: () => ws.changeTheme(dark ? 'light' : 'dark'), keywords: 'appearance mode' },
-      { id: 'sync', label: 'Sync now', icon: <RefreshCw size={15} />, run: () => ws.sync.syncNow(), keywords: 'refresh' },
+      ...(ws.sync.status === 'off' ? [] : [
+        { id: 'sync', label: 'Sync now', icon: <RefreshCw size={15} />, run: () => ws.sync.syncNow(), keywords: 'refresh' },
+      ]),
       { id: 'settings', label: 'Settings', icon: <Settings size={15} />, run: () => ws.openSettings(), shortcut: ',', keywords: 'preferences export import account' },
       { id: 'shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard size={15} />, run: () => ws.setShortcutsOpen(true), shortcut: '?' },
     ]
@@ -77,6 +80,7 @@ export function WorkspaceDialogs({ ws, surface, extraCommands = [] }: { ws: Work
         onCollection={id => ws.patchFilters({ collectionId: id, view: 'all' })}
         onTag={t => ws.patchFilters({ tags: [t] })}
       />
+      <SyncConsentDialogs userId={ws.user.id} access={ws.sync.access} onChanged={library.reload} />
     </>
   )
 }

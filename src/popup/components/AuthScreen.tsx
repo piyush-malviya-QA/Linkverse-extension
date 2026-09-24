@@ -91,7 +91,7 @@ export function AuthScreen({ wide = false }: { wide?: boolean }) {
           {isSignUp ? 'Create your library' : 'Welcome back'}
         </h1>
         <p className="text-sm text-ink-2 mt-1 mb-5">
-          {isSignUp ? 'Save anything, find it in seconds, on every device.' : 'Sign in to sync links across your devices.'}
+          {isSignUp ? 'Save anything and find it in seconds.' : 'Sign in to your LinkVerse account.'}
         </p>
 
         <SegmentedControl<Mode>
@@ -198,7 +198,7 @@ export function AuthScreen({ wide = false }: { wide?: boolean }) {
         </form>
 
         <p className="text-2xs text-ink-3 text-center mt-6">
-          Your links sync privately between this browser and the Linkverse app.
+          On Free, your links stay in this browser. Sync across your devices is a Pro feature.
         </p>
       </div>
     </div>

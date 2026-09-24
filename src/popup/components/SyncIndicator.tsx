@@ -18,6 +18,9 @@ export function SyncIndicator({ status, lastSyncedAt, onSync, tooltipAlign = 'ce
     return () => clearInterval(t)
   }, [])
 
+  // Sync is Pro-only: nothing to show on Free.
+  if (status === 'off') return null
+
   const label =
     status === 'syncing' ? 'Syncing…'
       : status === 'error' ? 'Sync failed — click to retry'

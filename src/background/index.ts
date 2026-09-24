@@ -12,7 +12,11 @@ import type { Link } from '../types/interfaces'
 import { BRAND_VIOLET } from '../styles/tokens'
 import { setActiveStore, getActiveStore, openStore } from './ydoc'
 import { attachOutboxObserver } from './sync/outbox'
-import { runSync, getRetryDelayMs, refreshSubscriptionNow } from './sync/syncEngine'
+import {
+  runSync, getRetryDelayMs, refreshSubscriptionNow, refreshSubscriptionStatus,
+  enableSync, downloadAndDeleteCloudCopy,
+} from './sync/syncEngine'
+import { ensureSyncAccess } from './sync/access'
 import type { SWMessage, SWResponse } from '../shared/messages'
 
 // The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
@@ -40,7 +44,8 @@ const USER_DATA_TYPES = new Set<SWMessage['type']>([
 
 // Messages that mutate the local store and enqueue outbox entries. After these
 // we kick an immediate syncActiveUser() so the change is pushed to Supabase
-// right away — cross-device recipients (the mobile app's Realtime channel) get
+// right away (Pro with storage consent only — on Free runSync is a no-op and
+// nothing leaves this browser) — cross-device recipients (the mobile app's Realtime channel) get
 // it within ~1s instead of waiting up to 10 minutes for the alarm/popup cycle.
 const MUTATING_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'DELETE_LINK', 'UPDATE_LINK',
@@ -53,6 +58,7 @@ const MUTATING_TYPES = new Set<SWMessage['type']>([
 // Messages whose effect can change whether the active tab is saved.
 const BADGE_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'DELETE_LINK', 'BULK_DELETE_LINKS', 'RESTORE_LINKS', 'IMPORT_LINKS', 'SYNC_NOW',
+  'ENABLE_SYNC', 'DELETE_CLOUD_COPY',
 ])
 
 let activeUserId: string | null = null
@@ -117,13 +123,22 @@ function ensureUserStore(explicitUserId?: string): Promise<boolean> {
   return ensureChain
 }
 
-/** Activate the stored user's store (if any) and run one sync cycle. */
-async function syncActiveUser(): Promise<{ ok: boolean; reason?: string }> {
-  const ready = await ensureUserStore()
-  if (!ready) return { ok: false, reason: 'not-signed-in' }
-  const userId = activeUserId
+/**
+ * Activate the stored user's store (if any) and run one sync cycle. runSync
+ * does nothing unless the account is Pro and has accepted the storage notice.
+ * `accessMaxAgeMs` re-checks that first when the cached answer is older.
+ */
+async function syncActiveUser(accessMaxAgeMs?: number): Promise<{ ok: boolean; reason?: string }> {
+  const userId = await activeUser()
   if (!userId) return { ok: false, reason: 'not-signed-in' }
+  refreshSubscriptionStatus().catch(() => {})
+  if (accessMaxAgeMs !== undefined) await ensureSyncAccess(userId, accessMaxAgeMs)
   return runSync(userId)
+}
+
+async function activeUser(): Promise<string | null> {
+  const ready = await ensureUserStore()
+  return ready ? activeUserId : null
 }
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
@@ -149,7 +164,7 @@ installUnfurlRules().catch(console.error)
 
 // ── Sync wake triggers ───────────────────────────────────────────────────────
 // MV3 service workers are ephemeral, so we can't hold a live Realtime socket.
-// Instead we sync via REST at wake points: worker startup, the popup opening
+// Instead we sync via REST at wake points (each a no-op on Free): worker startup, the popup opening
 // (SET_ACTIVE_USER / SYNC_NOW messages), and a periodic alarm.
 
 const SYNC_ALARM = 'lv-sync'
@@ -197,8 +212,32 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
   }
 
   if (message.type === 'SYNC_NOW') {
-    const result = await syncActiveUser()
+    // Popup open / manual sync / checkout finished: re-check Pro and consent
+    // if the cached answer is more than a minute old.
+    const result = await syncActiveUser(60_000)
     return { type: 'SYNC_DONE', ok: result.ok, reason: result.reason }
+  }
+
+  if (message.type === 'ENABLE_SYNC') {
+    const userId = await activeUser()
+    if (!userId) return { type: 'ERROR', message: 'Not signed in' }
+    try {
+      const result = await enableSync(userId)
+      return { type: 'SYNC_DONE', ok: result.ok, reason: result.reason }
+    } catch (err) {
+      return { type: 'ERROR', message: String(err) }
+    }
+  }
+
+  if (message.type === 'DELETE_CLOUD_COPY') {
+    const userId = await activeUser()
+    if (!userId) return { type: 'ERROR', message: 'Not signed in' }
+    try {
+      const deleted = await downloadAndDeleteCloudCopy(userId)
+      return { type: 'CLOUD_COPY_DELETED', links: deleted.links, collections: deleted.collections }
+    } catch (err) {
+      return { type: 'ERROR', message: String(err) }
+    }
   }
 
   if (USER_DATA_TYPES.has(message.type)) {

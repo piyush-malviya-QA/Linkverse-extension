@@ -29,3 +29,10 @@ export const preCheckoutConsentKey = (userId: string) => `lv-sync-consent-ack-${
 
 // The website hosts the shared email-confirmation and password-reset pages.
 export const WEBSITE_URL = 'https://geassforge.com'
+
+// Server-side re-hosted preview thumbnails (Linkverse/supabase/functions/
+// refresh-thumbnails). OFF until the server side is switched on: set the
+// THUMBNAILS_ENABLED function secret and schedule the cron in
+// supabase/migrations/20260926000000_link_thumbnails.sql, then flip this and
+// SERVER_THUMBNAILS_ENABLED in Linkverse/utils/serverThumbnail.ts.
+export const SERVER_THUMBNAILS_ENABLED = false

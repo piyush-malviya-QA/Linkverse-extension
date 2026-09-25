@@ -42,8 +42,8 @@ async function _fetchOEmbed(
   }
 }
 
-export function fetchOEmbed(url: string): Promise<OEmbedResult | null> {
-  const cached = cache.get(url)
+export function fetchOEmbed(url: string, opts: { bypassCache?: boolean } = {}): Promise<OEmbedResult | null> {
+  const cached = opts.bypassCache ? undefined : cache.get(url)
   if (cached) return Promise.resolve(cached)
 
   const existing = inFlight.get(url)

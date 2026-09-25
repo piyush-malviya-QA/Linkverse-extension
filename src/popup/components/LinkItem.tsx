@@ -1,4 +1,4 @@
-import React, { memo, useState } from 'react'
+import React, { memo } from 'react'
 import {
   Archive, ArchiveRestore, Check, Circle, CircleCheck, Copy, ExternalLink, FolderInput,
   MoreHorizontal, Pencil, Pin, PinOff, Trash2, TriangleAlert, Bell,
@@ -6,6 +6,7 @@ import {
 import type { Link, Collection } from '../../types/interfaces'
 import { Favicon } from './ui/Favicon'
 import { ProxiedImage } from './ProxiedImage'
+import { useRefreshableImage } from '../hooks/useRefreshableImage'
 import { IconButton } from './ui/Button'
 import { Popover, MenuItem, MenuSeparator, MenuLabel } from './ui/Popover'
 import { CollectionDot } from './CollectionSelect'
@@ -245,7 +246,7 @@ function LinkItemImpl({
         aria-label={`Open ${link.title}`}
         tabIndex={-1}
       >
-        <Favicon domain={link.domain} favicon={link.favicon} image={link.image} size={compact ? 28 : 40} />
+        <Favicon domain={link.domain} favicon={link.favicon} image={link.image} linkId={link.id} size={compact ? 28 : 40} />
         {unread && <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-accent ring-2 ring-bg" aria-label="Unread" />}
       </button>
       <button
@@ -269,13 +270,13 @@ function LinkItemImpl({
 }
 
 function Cover({ link }: { link: Link }) {
-  const [broken, setBroken] = useState(false)
-  if (link.image && !broken) {
+  const { src, onError } = useRefreshableImage(link)
+  if (src) {
     return (
       <ProxiedImage
-        src={link.image}
+        src={src}
         alt=""
-        onError={() => setBroken(true)}
+        onError={onError}
         className="w-full h-full object-cover transition-transform duration-base ease-out group-hover/link:scale-[1.03]"
       />
     )

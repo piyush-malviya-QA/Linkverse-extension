@@ -50,6 +50,13 @@ export interface FetchImageMessage {
   url: string
 }
 
+/** Re-scrape a saved link's page for a fresh preview image (its signed CDN
+ * URL expired) and patch it onto the link. See background/refreshImage.ts. */
+export interface RefreshLinkImageMessage {
+  type: 'REFRESH_LINK_IMAGE'
+  id: string
+}
+
 export interface RenameCollectionMessage {
   type: 'RENAME_COLLECTION'
   id: string
@@ -159,6 +166,7 @@ export type SWMessage =
   | ReorderCollectionsMessage
   | SetCollectionColorMessage
   | ImportLinksMessage
+  | RefreshLinkImageMessage
 
 // ── SW → Popup ───────────────────────────────────────────────────────────────
 
@@ -235,6 +243,11 @@ export interface ImageDataResponse {
   dataUrl: string | null
 }
 
+export interface ImageRefreshedResponse {
+  type: 'IMAGE_REFRESHED'
+  image: string | null
+}
+
 export interface ErrorResponse {
   type: 'ERROR'
   message: string
@@ -270,6 +283,7 @@ export type SWResponse =
   | SyncDoneResponse
   | CloudCopyDeletedResponse
   | ImageDataResponse
+  | ImageRefreshedResponse
   | ErrorResponse
   | LinkLookupResponse
   | LinksUpdatedResponse

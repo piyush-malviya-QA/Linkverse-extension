@@ -3,6 +3,7 @@ import { Cloud, CloudOff, CreditCard, HardDrive, LogOut, MonitorSmartphone, Spar
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '../../../shared/supabase'
 import { openGetPro } from '../../../shared/paddle'
+import { openDeleteAccount } from '../../../shared/accountDeletion'
 import { SUBSCRIPTION_STORAGE_KEY, SYNC_NOTICE } from '../../../shared/supabaseConfig'
 import { useSyncAccess } from '../../hooks/useSyncAccess'
 import { CONSENT_DETAIL, deleteCloudCopy, enableSync, rememberPreCheckoutConsent } from '../SyncConsentDialogs'
@@ -75,10 +76,13 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
   const entitled = !!access?.entitled
   const syncOn = entitled && !!access?.consented
   // Inline confirmations: 'checkout' before Get Pro, 'enable' before turning
-  // sync on, 'delete' before deleting the server copy.
-  const [confirming, setConfirming] = useState<null | 'checkout' | 'enable' | 'delete'>(null)
+  // sync on, 'delete' before deleting the server copy, 'account' before
+  // handing off to the website to delete the account.
+  const [confirming, setConfirming] = useState<null | 'checkout' | 'enable' | 'delete' | 'account'>(null)
   const [syncBusy, setSyncBusy] = useState(false)
   const [syncMsg, setSyncMsg] = useState<{ text: string; error?: boolean } | null>(null)
+  const [accountBusy, setAccountBusy] = useState(false)
+  const [accountError, setAccountError] = useState<string | null>(null)
 
   useEffect(() => {
     chrome.storage.local.get(SUBSCRIPTION_STORAGE_KEY).then((res) => {
@@ -150,6 +154,16 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
     } finally {
       setSyncBusy(false)
     }
+  }, [])
+
+  const deleteAccount = useCallback(async () => {
+    setAccountBusy(true)
+    setAccountError(null)
+    const result = await openDeleteAccount()
+    if (result.status === 'opened') setConfirming(null)
+    else if (result.status === 'not-signed-in') setAccountError('You’re signed out. Sign in again to delete your account.')
+    else setAccountError('Couldn’t open the website. Check your connection and try again.')
+    setAccountBusy(false)
   }, [])
 
   const notice = (
@@ -279,6 +293,34 @@ export function AccountSettings({ user, onSignOut }: { user: User; onSignOut: ()
       <Button variant="secondary" icon={<LogOut size={14} />} onClick={onSignOut} className="!text-danger">
         Sign out of this browser
       </Button>
+
+      <section>
+        <h3 className="text-2xs font-semibold uppercase tracking-wider text-ink-3 mb-2">Danger zone</h3>
+        <div className="flex flex-col gap-2 p-3 rounded-md border border-line bg-surface">
+          <p className="text-sm text-ink font-medium">Delete account</p>
+          {confirming === 'account' ? (
+            <>
+              <p className="text-xs text-ink">
+                Permanently deletes your account and removes your links and collections from our servers
+                {isPro ? ', and cancels your Pro subscription immediately' : ''}. Links in this browser are kept.
+                You’ll confirm on the website, signed in as this account.
+              </p>
+              <div className="flex gap-2 mt-1">
+                <Button variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
+                <Button variant="danger" loading={accountBusy} onClick={deleteAccount} block>Continue on website</Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-2xs text-ink-3">Permanently delete your account and the data stored on our servers.</p>
+              <Button size="sm" variant="danger-ghost" icon={<Trash2 size={13} />} onClick={() => setConfirming('account')}>
+                Delete account
+              </Button>
+            </>
+          )}
+          {accountError && <p className="text-2xs text-danger">{accountError}</p>}
+        </div>
+      </section>
     </div>
   )
 }

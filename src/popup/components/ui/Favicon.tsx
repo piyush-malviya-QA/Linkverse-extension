@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { cx } from './cx'
 import { ProxiedImage } from '../ProxiedImage'
+import { useRefreshableImage } from '../../hooks/useRefreshableImage'
 
 // Deterministic tint for the letter fallback, from the domain.
 const TINTS = ['bg-accent/15 text-accent-bright', 'bg-ok/15 text-ok', 'bg-warn/15 text-warn', 'bg-danger/15 text-danger', 'bg-ink/10 text-ink-2']
@@ -19,13 +20,16 @@ interface Props {
   /** thumb = prefer the preview image; icon = favicon only */
   mode?: 'thumb' | 'icon'
   className?: string
+  /** Saved link this preview belongs to; lets an expired image self-refresh. */
+  linkId?: string
 }
 
 /** Preview thumbnail / favicon tile with a lettered fallback. */
-export function Favicon({ domain, favicon, image, size = 40, mode = 'thumb', className }: Props) {
+export function Favicon({ domain, favicon, image, size = 40, mode = 'thumb', className, linkId }: Props) {
   const [broken, setBroken] = useState(false)
-  const src = mode === 'thumb' ? image || favicon : favicon
-  const isThumb = mode === 'thumb' && !!image && src === image
+  const { src: imageSrc, onError: onImageError } = useRefreshableImage(linkId ? { id: linkId, image } : null, image)
+  const src = mode === 'thumb' ? imageSrc || favicon : favicon
+  const isThumb = mode === 'thumb' && !!imageSrc && src === imageSrc
   const letter = (domain.replace(/^www\./, '')[0] || '•').toUpperCase()
   const radius = size >= 32 ? 'rounded-sm' : 'rounded-[4px]'
 
@@ -49,7 +53,7 @@ export function Favicon({ domain, favicon, image, size = 40, mode = 'thumb', cla
       <ProxiedImage
         src={src}
         alt=""
-        onError={() => setBroken(true)}
+        onError={isThumb ? onImageError : () => setBroken(true)}
         className={isThumb ? 'w-full h-full object-cover' : 'w-[62%] h-[62%] object-contain'}
       />
     </span>

@@ -291,11 +291,17 @@ async function _fetchLinkMetadata(url: string, cacheKey: string): Promise<LinkPr
   return result
 }
 
-export async function fetchLinkMetadata(url: string): Promise<LinkPreviewResult> {
+/** bypassCache: skip the cache and re-fetch (the fresh result is still
+ * cached). Used by background/refreshImage.ts, where a cached result could
+ * hand back the same expired image URL. */
+export async function fetchLinkMetadata(
+  url: string,
+  opts: { bypassCache?: boolean } = {},
+): Promise<LinkPreviewResult> {
   let cacheKey = url
   try { cacheKey = normalizeUrl(url, { stripWWW: false, removeTrailingSlash: false }) } catch {}
 
-  const cached = metaCache.get(cacheKey)
+  const cached = opts.bypassCache ? undefined : metaCache.get(cacheKey)
   if (cached) return cached
 
   const existing = inFlight.get(cacheKey)

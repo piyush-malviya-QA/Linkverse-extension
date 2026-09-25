@@ -80,7 +80,7 @@ function pickFavicon(candidates: Array<{ href: string; rel: string; sizes: strin
   return sorted[0]?.href || `https://www.google.com/s2/favicons?domain=${domain}&sz=128`
 }
 
-function mergeOEmbedAndMetadata(
+export function mergeOEmbedAndMetadata(
   oEmbed: OEmbedResult | null,
   metadata: LinkPreviewResult | null,
 ): { title: string; description: string; author?: string; image?: string; favicon?: string } {

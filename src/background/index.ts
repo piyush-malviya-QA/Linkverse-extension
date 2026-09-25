@@ -17,6 +17,7 @@ import {
   enableSync, downloadAndDeleteCloudCopy,
 } from './sync/syncEngine'
 import { ensureSyncAccess } from './sync/access'
+import { refreshLinkImage, refreshExpiringImages } from './refreshImage'
 import type { SWMessage, SWResponse } from '../shared/messages'
 
 // The per-user Y.Doc stores (src/background/ydoc.ts + db.ts) live directly in
@@ -39,7 +40,7 @@ const USER_DATA_TYPES = new Set<SWMessage['type']>([
   'SAVE_LINK', 'LIST_LINKS', 'LIST_COLLECTIONS', 'DELETE_LINK', 'UPDATE_LINK',
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION', 'RENAME_TAG', 'DELETE_TAG',
   'FIND_LINK_BY_URL', 'PATCH_LINK', 'BULK_PATCH_LINKS', 'BULK_DELETE_LINKS', 'RESTORE_LINKS',
-  'REORDER_COLLECTIONS', 'SET_COLLECTION_COLOR', 'IMPORT_LINKS',
+  'REORDER_COLLECTIONS', 'SET_COLLECTION_COLOR', 'IMPORT_LINKS', 'REFRESH_LINK_IMAGE',
 ])
 
 // Messages that mutate the local store and enqueue outbox entries. After these
@@ -52,7 +53,7 @@ const MUTATING_TYPES = new Set<SWMessage['type']>([
   'CREATE_COLLECTION', 'RENAME_COLLECTION', 'DELETE_COLLECTION',
   'RENAME_TAG', 'DELETE_TAG',
   'PATCH_LINK', 'BULK_PATCH_LINKS', 'BULK_DELETE_LINKS', 'RESTORE_LINKS',
-  'REORDER_COLLECTIONS', 'SET_COLLECTION_COLOR', 'IMPORT_LINKS',
+  'REORDER_COLLECTIONS', 'SET_COLLECTION_COLOR', 'IMPORT_LINKS', 'REFRESH_LINK_IMAGE',
 ])
 
 // Messages whose effect can change whether the active tab is saved.
@@ -184,6 +185,24 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (Date.now() - lastTimerSyncAt < getRetryDelayMs()) return
   lastTimerSyncAt = Date.now()
   syncActiveUser().catch(() => {})
+})
+
+// Re-scrape saved previews whose signed CDN URL (Instagram/fbcdn, S3, ...) has
+// expired or is about to, then push the fresh URLs like any local edit.
+// Created only if missing: re-creating it on every worker wake would keep
+// resetting the 12h period and fire it a minute after each restart.
+const IMAGE_REFRESH_ALARM = 'lv-image-refresh'
+chrome.alarms.get(IMAGE_REFRESH_ALARM).then((existing) => {
+  if (!existing) chrome.alarms.create(IMAGE_REFRESH_ALARM, { delayInMinutes: 1, periodInMinutes: 12 * 60 })
+}).catch(() => {})
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== IMAGE_REFRESH_ALARM) return
+  ensureUserStore()
+    .then(async (ok) => {
+      if (!ok) return
+      if (await refreshExpiringImages() > 0) await syncActiveUser()
+    })
+    .catch(() => {})
 })
 
 // ── Message routing ──────────────────────────────────────────────────────────
@@ -330,6 +349,12 @@ async function handleSwMessage(message: SWMessage): Promise<SWResponse> {
       } catch {
         return { type: 'IMAGE_DATA', dataUrl: null }
       }
+    }
+
+    case 'REFRESH_LINK_IMAGE': {
+      const link = (await listLinks()).find((l) => l.id === message.id)
+      if (!link) return { type: 'IMAGE_REFRESHED', image: null }
+      return { type: 'IMAGE_REFRESHED', image: await refreshLinkImage(link) }
     }
 
     default:

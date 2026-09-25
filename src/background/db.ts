@@ -66,7 +66,7 @@ export async function deleteLink(id: string): Promise<boolean> {
 /** Fields the UI may edit on a link. Every change bumps updatedAt, which is the
  * LWW clock the sync engine pushes — so these sync to mobile unchanged. */
 export type LinkPatch = Partial<Pick<Link,
-  'title' | 'tags' | 'pinned' | 'state' | 'reminderChoice' | 'nextResurfaceAt'
+  'title' | 'image' | 'tags' | 'pinned' | 'state' | 'reminderChoice' | 'nextResurfaceAt'
   | 'resurfaceEnabled' | 'resurfaceIntervalIdx' | 'skipResurface'
 >> & { collectionId?: string | null; readAt?: string | null }
 

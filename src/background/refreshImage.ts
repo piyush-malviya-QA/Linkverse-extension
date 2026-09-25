@@ -1,7 +1,7 @@
 import { fetchLinkMetadata, type LinkPreviewResult } from './linkPreview'
 import { fetchOEmbed, type OEmbedResult } from './oEmbed'
 import { mergeOEmbedAndMetadata } from './analyze'
-import { getImageExpiry, isImageExpiringSoon } from '../utils/imageExpiry'
+import { getImageExpiry } from '../utils/imageExpiry'
 import { listLinks, patchLink } from './db'
 
 // Signed CDN preview images (Instagram/Facebook fbcdn, S3, CloudFront) expire;
@@ -58,9 +58,15 @@ async function doRefresh(
   // og:image; keep what we have rather than overwrite it with a stub's image.
   const usableMetadata = metadata && metadata.httpStatus >= 200 && metadata.httpStatus < 400 ? metadata : null
 
-  const { image } = mergeOEmbedAndMetadata(oEmbed, usableMetadata)
+  const { image, imageExpiresAt } = mergeOEmbedAndMetadata(oEmbed, usableMetadata)
   if (!isUsableImage(image)) return null
-  if (image !== link.image) await patchLink(link.id, { image })
+  if (image !== link.image) {
+    // Store the new URL's own expiry alongside it (LinkPatch clears a field
+    // with null, not undefined — see applyPatch in db.ts) so the next check
+    // reads a column instead of re-parsing the URL, and so this patch,
+    // synced whole, updates the expiry on every other device too.
+    await patchLink(link.id, { image, imageExpiresAt: imageExpiresAt ?? null })
+  }
   return image
 }
 
@@ -99,10 +105,18 @@ export function refreshLinkImage(
  */
 export async function refreshExpiringImages(limit = 20, deps: RefreshDeps = {}): Promise<number> {
   const now = Date.now()
+  // Prefer the stored column (set at save/refresh time); a link saved before
+  // it existed has it unset, so fall back to parsing the URL directly — it
+  // gets a stored value from here on, once refreshed.
+  const expiryOf = (l: { image?: string; imageExpiresAt?: string }) =>
+    (l.imageExpiresAt ? Date.parse(l.imageExpiresAt) : null) ?? (l.image ? getImageExpiry(l.image) : null)
   const due = (await listLinks())
-    .filter((l) => l.image && isImageExpiringSoon(l.image, EXPIRY_HORIZON_MS, now))
-    .sort((a, b) => (getImageExpiry(a.image) ?? 0) - (getImageExpiry(b.image) ?? 0))
+    .filter((l): l is typeof l & { image: string } => !!l.image)
+    .map((l) => ({ l, expiry: expiryOf(l) }))
+    .filter((x): x is { l: typeof x.l; expiry: number } => x.expiry !== null && x.expiry - now <= EXPIRY_HORIZON_MS)
+    .sort((a, b) => a.expiry - b.expiry)
     .slice(0, limit)
+    .map((x) => x.l)
 
   let refreshed = 0
   let next = 0

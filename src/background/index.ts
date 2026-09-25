@@ -395,6 +395,7 @@ async function saveAnalysis(
     domain: result.domain,
     platform: result.platform,
     image: result.image,
+    imageExpiresAt: result.imageExpiresAt,
     favicon: result.favicon,
     author: result.author,
     status: result.status,

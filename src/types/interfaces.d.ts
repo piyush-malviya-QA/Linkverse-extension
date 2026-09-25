@@ -10,6 +10,11 @@ export interface Link {
   domain: string;
   platform?: string;
   image?: string;
+  // ISO timestamp `image`'s signed CDN URL expires at, if it's a signed URL
+  // (Instagram/fbcdn `oe`, CloudFront/S3 `Expires`) — parsed once at save/
+  // refresh time and stored here so a stale link doesn't need its URL
+  // re-parsed just to know it's stale. Mirrors Linkverse/interfaces/interfaces.d.ts.
+  imageExpiresAt?: string;
   favicon?: string;
   createdAt: string;
   lastCheckedAt?: string;

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type { Link } from '../../types/interfaces'
 import type { LinkPreviewResult } from '../linkPreview'
+import { getImageExpiry } from '../../utils/imageExpiry'
 
 // clock.ts reads chrome.storage at import time.
 vi.stubGlobal('chrome', {
@@ -52,13 +53,24 @@ beforeEach(() => {
 })
 
 describe('refreshLinkImage', () => {
-  it('replaces an expired image with the fresh og:image and bumps updatedAt', async () => {
+  it('replaces an expired image with the fresh og:image, storing its own expiry, and bumps updatedAt', async () => {
     const link = await db.saveLink(makeLink({ image: EXPIRED }), [])
     const image = await refresh.refreshLinkImage(link, { ...granted, fetchMetadata: async () => meta([FRESH]) })
     expect(image).toBe(FRESH)
     const stored = (await db.listLinks()).find((l) => l.id === link.id)!
     expect(stored.image).toBe(FRESH)
+    expect(stored.imageExpiresAt).toBe(new Date(getImageExpiry(FRESH)!).toISOString())
     expect(stored.updatedAt! > link.updatedAt!).toBe(true)
+  })
+
+  it('clears imageExpiresAt when the refreshed image is a plain, unsigned URL', async () => {
+    const link = await db.saveLink(makeLink({ image: EXPIRED, imageExpiresAt: new Date(Date.now() - DAY).toISOString() }), [])
+    const image = await refresh.refreshLinkImage(link, {
+      ...granted, fetchMetadata: async () => meta(['https://example.com/plain.jpg']),
+    })
+    expect(image).toBe('https://example.com/plain.jpg')
+    const stored = (await db.listLinks()).find((l) => l.id === link.id)!
+    expect(stored.imageExpiresAt).toBeUndefined()
   })
 
   it('keeps the stored image when the page is a login wall / error', async () => {
@@ -102,5 +114,20 @@ describe('refreshExpiringImages', () => {
     expect(byId.get(expiring.id)!.image).toBe(FRESH)
     expect(byId.get(healthy.id)!.image).toBe(FRESH)
     expect(byId.get(plain.id)!.image).toBe('https://example.com/a.jpg')
+  })
+
+  it('prefers the stored imageExpiresAt column over re-parsing the URL', async () => {
+    // FRESH's own oe says it's good for 20 more days, but a stale stored
+    // column (e.g. left over from before this link was last touched) says
+    // it already expired — the column must win, not a re-parse of the URL.
+    const staleColumn = await db.saveLink(
+      makeLink({ image: FRESH, imageExpiresAt: new Date(Date.now() - DAY).toISOString() }), [],
+    )
+    const fetchMetadata = vi.fn(async () => meta([FRESH]))
+
+    const n = await refresh.refreshExpiringImages(20, { ...granted, fetchMetadata })
+
+    expect(n).toBe(0) // image unchanged (fetchMetadata still returns FRESH), but it WAS picked as a candidate
+    expect(fetchMetadata).toHaveBeenCalledWith(staleColumn.url)
   })
 })

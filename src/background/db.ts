@@ -68,7 +68,7 @@ export async function deleteLink(id: string): Promise<boolean> {
 export type LinkPatch = Partial<Pick<Link,
   'title' | 'image' | 'tags' | 'pinned' | 'state' | 'reminderChoice' | 'nextResurfaceAt'
   | 'resurfaceEnabled' | 'resurfaceIntervalIdx' | 'skipResurface'
->> & { collectionId?: string | null; readAt?: string | null }
+>> & { collectionId?: string | null; readAt?: string | null; imageExpiresAt?: string | null }
 
 function applyPatch(existing: Link, patch: LinkPatch): Link {
   const updated: Link = { ...existing, updatedAt: now() }

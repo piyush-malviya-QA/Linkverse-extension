@@ -246,7 +246,7 @@ function LinkItemImpl({
         aria-label={`Open ${link.title}`}
         tabIndex={-1}
       >
-        <Favicon domain={link.domain} favicon={link.favicon} image={link.image} linkId={link.id} size={compact ? 28 : 40} />
+        <Favicon domain={link.domain} favicon={link.favicon} image={link.image} linkId={link.id} imageExpiresAt={link.imageExpiresAt} size={compact ? 28 : 40} />
         {unread && <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-accent ring-2 ring-bg" aria-label="Unread" />}
       </button>
       <button

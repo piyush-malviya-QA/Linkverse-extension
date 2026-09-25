@@ -22,12 +22,14 @@ interface Props {
   className?: string
   /** Saved link this preview belongs to; lets an expired image self-refresh. */
   linkId?: string
+  imageExpiresAt?: string
 }
 
 /** Preview thumbnail / favicon tile with a lettered fallback. */
-export function Favicon({ domain, favicon, image, size = 40, mode = 'thumb', className, linkId }: Props) {
+export function Favicon({ domain, favicon, image, size = 40, mode = 'thumb', className, linkId, imageExpiresAt }: Props) {
   const [broken, setBroken] = useState(false)
-  const { src: imageSrc, onError: onImageError } = useRefreshableImage(linkId ? { id: linkId, image } : null, image)
+  const { src: imageSrc, onError: onImageError } =
+    useRefreshableImage(linkId ? { id: linkId, image, imageExpiresAt } : null, image)
   const src = mode === 'thumb' ? imageSrc || favicon : favicon
   const isThumb = mode === 'thumb' && !!imageSrc && src === imageSrc
   const letter = (domain.replace(/^www\./, '')[0] || '•').toUpperCase()

@@ -5,6 +5,7 @@ import { PLATFORMS } from '../utils/platformRegistry'
 import { fetchLinkMetadata } from './linkPreview'
 import { fetchOEmbed, type OEmbedResult } from './oEmbed'
 import type { DomMetadata } from './domExtractor'
+import { getImageExpiry } from '../utils/imageExpiry'
 import type { LinkPreviewResult } from './linkPreview'
 
 // ── isShortenerUrl inlined to avoid react-native import from ../utils/urlResolver ──
@@ -51,6 +52,7 @@ export interface AnalysisResult {
   description: string
   author?: string
   image?: string
+  imageExpiresAt?: string
   favicon: string
   domain: string
   platform?: string
@@ -83,7 +85,7 @@ function pickFavicon(candidates: Array<{ href: string; rel: string; sizes: strin
 export function mergeOEmbedAndMetadata(
   oEmbed: OEmbedResult | null,
   metadata: LinkPreviewResult | null,
-): { title: string; description: string; author?: string; image?: string; favicon?: string } {
+): { title: string; description: string; author?: string; image?: string; imageExpiresAt?: string; favicon?: string } {
   let title = FALLBACK_TITLE
   let description = ''
   let author: string | undefined
@@ -105,7 +107,12 @@ export function mergeOEmbedAndMetadata(
     if (metadata.favicons?.length) favicon = metadata.favicons[0]
   }
 
-  return { title, description, author, image: image ?? undefined, favicon }
+  const imageExpiryMs = image ? getImageExpiry(image) : null
+  return {
+    title, description, author, image: image ?? undefined,
+    imageExpiresAt: imageExpiryMs ? new Date(imageExpiryMs).toISOString() : undefined,
+    favicon,
+  }
 }
 
 // ── Path A: active tab (DOM already loaded) ──────────────────────────────────
@@ -137,6 +144,7 @@ export async function analyzeActiveTab(domMeta: DomMetadata, tabUrl: string): Pr
     if (oEmbed.description) description = oEmbed.description
   }
 
+  const imageExpiryMs = image ? getImageExpiry(image) : null
   return {
     cleanedUrl,
     resolvedUrl: cleanedUrl,
@@ -148,6 +156,7 @@ export async function analyzeActiveTab(domMeta: DomMetadata, tabUrl: string): Pr
     description,
     author,
     image,
+    imageExpiresAt: imageExpiryMs ? new Date(imageExpiryMs).toISOString() : undefined,
     favicon,
     domain,
     platform: platformInfo?.name,
@@ -206,7 +215,8 @@ export async function analyzeRemoteUrl(rawUrl: string): Promise<AnalysisResult> 
   const httpStatus = metadata?.httpStatus ?? 0
   const { status, isAuthGated, errorDetail } = classifyStatus(httpStatus)
 
-  const { title, description, author, image, favicon: faviconFromMeta } = mergeOEmbedAndMetadata(oEmbed, metadata)
+  const { title, description, author, image, imageExpiresAt, favicon: faviconFromMeta } =
+    mergeOEmbedAndMetadata(oEmbed, metadata)
 
   const domain = getDomain(resolvedUrl) || getDomain(cleanedUrl) || 'unknown'
   const platformInfo = getPlatform(resolvedUrl)
@@ -224,6 +234,7 @@ export async function analyzeRemoteUrl(rawUrl: string): Promise<AnalysisResult> 
     description,
     author,
     image,
+    imageExpiresAt,
     favicon,
     domain,
     platform: platformInfo?.name,
